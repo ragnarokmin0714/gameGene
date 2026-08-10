@@ -61,15 +61,106 @@ impl GameGeneApp {
         } else {
             sel.saturating_add(step as u64)
         };
-        self.hex_sel = Some(next);
-        // Keep the selection on screen: scroll by whole rows so the grid stays
-        // row-aligned and the address column keeps its familiar step.
-        if next < self.hex_addr {
-            let rows = (self.hex_addr - next).div_ceil(HEX_ROW_BYTES);
+        // Moving away abandons a half-typed byte rather than completing it
+        // somewhere the user is no longer looking.
+        self.hex_nibble = None;
+        self.select_byte(next);
+    }
+
+    /// Select `addr`, scrolling the window by whole rows if it would fall
+    /// outside — so the grid stays row-aligned and the address column keeps its
+    /// familiar step.
+    fn select_byte(&mut self, addr: u64) {
+        self.hex_sel = Some(addr);
+        if addr < self.hex_addr {
+            let rows = (self.hex_addr - addr).div_ceil(HEX_ROW_BYTES);
             self.hex_addr = self.hex_addr.saturating_sub(rows * HEX_ROW_BYTES);
-        } else if next >= self.hex_addr + HEX_PAGE_BYTES {
-            let rows = (next - (self.hex_addr + HEX_PAGE_BYTES)).div_ceil(HEX_ROW_BYTES) + 1;
+        } else if addr >= self.hex_addr + HEX_PAGE_BYTES {
+            let rows = (addr - (self.hex_addr + HEX_PAGE_BYTES)).div_ceil(HEX_ROW_BYTES) + 1;
             self.hex_addr = self.hex_addr.saturating_add(rows * HEX_ROW_BYTES);
+        }
+    }
+
+    /// Type hex digits straight over the selected cell.
+    ///
+    /// Two digits make a byte and the byte is written immediately — the same
+    /// feel as Cheat Engine's memory view. Run **before** the window's read, so
+    /// the grid, the ASCII gutter and the inspector above all render from
+    /// memory as it stands *after* the edit; doing it during the grid would
+    /// leave the inspector a frame behind, showing the value the user just
+    /// replaced.
+    fn hex_type_edit(&mut self, ctx: &egui::Context) {
+        let Some(sel) = self.hex_sel else { return };
+        if ctx.wants_keyboard_input() || self.capturing.is_some() {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.hex_nibble = None;
+            return;
+        }
+        // Text events rather than key codes: they already account for keyboard
+        // layout, shift state and the numpad.
+        let typed: String = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect()
+        });
+        // Track the cursor locally: typing fast enough to land two bytes in one
+        // frame must write both, not drop the second.
+        let mut cur = sel;
+        for c in typed.chars() {
+            let Some(digit) = c.to_digit(16) else {
+                continue; // ignore anything that is not a hex digit
+            };
+            match self.hex_nibble.take() {
+                None => self.hex_nibble = Some(digit as u8),
+                Some(high) => {
+                    self.write_byte(cur, (high << 4) | digit as u8);
+                    // Advance like a hex editor, so a run of bytes can be typed
+                    // without touching the mouse.
+                    cur = cur.saturating_add(1);
+                    self.select_byte(cur);
+                }
+            }
+        }
+    }
+
+    /// Write one byte, remembering what was there for [`hex_undo`].
+    fn write_byte(&mut self, addr: u64, byte: u8) {
+        let Some(src) = self.source.as_deref() else {
+            self.status = "Attach to a process first.".into();
+            return;
+        };
+        let mut before = [0u8; 1];
+        let had = src.read(addr, &mut before).ok().filter(|n| *n == 1);
+        match src.write(addr, &[byte]) {
+            Ok(()) => {
+                if had.is_some() {
+                    self.hex_undo = Some((addr, before[0]));
+                }
+                self.status = format!("{addr:#014X} = {byte:02X}");
+            }
+            // Read-only pages (code, mapped images) reject writes; say so rather
+            // than leave the grid looking as though it took.
+            Err(e) => self.status = format!("Write failed: {e}"),
+        }
+    }
+
+    /// Put back the byte the last in-grid edit overwrote.
+    fn undo_byte(&mut self) {
+        let Some((addr, byte)) = self.hex_undo.take() else {
+            return;
+        };
+        let Some(src) = self.source.as_deref() else {
+            return;
+        };
+        match src.write(addr, &[byte]) {
+            Ok(()) => self.status = format!("Restored {addr:#014X} = {byte:02X}"),
+            Err(e) => self.status = format!("Undo failed: {e}"),
         }
     }
 
@@ -78,6 +169,7 @@ impl GameGeneApp {
             return;
         }
         self.hex_keyboard_nav(ctx);
+        self.hex_type_edit(ctx);
         let tr = self.tr();
         let mut open = true;
         let mut new_sel = None;
@@ -85,6 +177,7 @@ impl GameGeneApp {
         let mut add_addr = None;
         let mut dissect_from = None;
         let mut grid_rect = None;
+        let mut undo = false;
 
         // Window sizes persist in egui memory across restarts, so a size saved
         // by an old version (which auto-grew past the viewport) would otherwise
@@ -167,6 +260,15 @@ impl GameGeneApp {
                     if ui.button("+ 256").clicked() {
                         self.hex_addr = self.hex_addr.saturating_add(256);
                     }
+                    ui.add_enabled_ui(self.hex_undo.is_some(), |ui| {
+                        if ui
+                            .button(tr.mem_undo)
+                            .on_hover_text(tr.mem_undo_hint)
+                            .clicked()
+                        {
+                            undo = true;
+                        }
+                    });
                 });
                 ui.separator();
 
@@ -283,11 +385,19 @@ impl GameGeneApp {
                                         let addr = self.hex_addr + i as u64;
                                         if i < got {
                                             let selected = self.hex_sel == Some(addr);
+                                            // A half-typed byte shows its first
+                                            // digit and a placeholder, so it is
+                                            // obvious the cell is mid-edit and
+                                            // nothing has been written yet.
+                                            let text = match self.hex_nibble {
+                                                Some(high) if selected => {
+                                                    format!("{high:X}_")
+                                                }
+                                                _ => format!("{:02X}", buf[i]),
+                                            };
                                             if ui
-                                                .selectable_label(
-                                                    selected,
-                                                    format!("{:02X}", buf[i]),
-                                                )
+                                                .selectable_label(selected, text)
+                                                .on_hover_text(tr.mem_edit_hint)
                                                 .clicked()
                                             {
                                                 new_sel = Some(addr);
@@ -318,11 +428,23 @@ impl GameGeneApp {
         // closed or scrolled-away grid clears it, so the wheel goes back to
         // scrolling the panel.
         self.hex_grid_rect = grid_rect;
-        if let Some(a) = new_sel {
-            self.hex_sel = Some(a);
+        if undo {
+            self.undo_byte();
         }
         if let Some(addr) = do_write {
             self.hex_write_at(addr);
+        }
+        // The write box acts after this frame's read, so without a repaint the
+        // inspector above would spend a frame showing the value just replaced.
+        // (Typed edits run before the read and are already consistent.)
+        if undo || do_write.is_some() {
+            ctx.request_repaint();
+        }
+        if let Some(a) = new_sel {
+            // Clicking elsewhere abandons a half-typed byte, same as arrowing
+            // away from it.
+            self.hex_nibble = None;
+            self.hex_sel = Some(a);
         }
         if let Some(addr) = add_addr {
             self.add_to_table(addr, self.value_type);

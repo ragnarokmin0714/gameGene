@@ -7,6 +7,24 @@ breaking changes).
 
 ## [Unreleased]
 
+### Added
+- **Type hex straight over a byte in the memory viewer.** Two digits overwrite
+  the selected cell and the write goes out immediately, the way Cheat Engine's
+  memory view works; the cell shows `4_` while a byte is half-typed, Esc
+  abandons it, and moving away with the arrows or the mouse abandons it too. A
+  run of bytes can be typed without touching the mouse — the cursor advances
+  after each one.
+- **Undo the last byte** written that way. Cheat Engine has no undo here and a
+  mistyped byte in a live game is otherwise unrecoverable; the fill writer had
+  already set the precedent that a write this tool makes can be taken back.
+
+### Fixed
+- **The inspector no longer lags a frame behind a write.** Typed edits are
+  applied *before* the window reads its 256-byte page, so the hex grid, the
+  ASCII gutter and the interpreted values above all render the same post-write
+  state; the write box and undo, which necessarily act after that read, now
+  request a repaint instead of leaving the replaced value on screen.
+
 ## [0.21.1] - 2026-08-08
 
 ### Fixed

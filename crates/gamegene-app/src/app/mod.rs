@@ -291,6 +291,15 @@ pub struct GameGeneApp {
     hex_write_text: String,
     /// Show every interpreted type in the memory viewer, not just the common few.
     hex_more: bool,
+    /// High nibble of a byte being typed over the hex grid, if any. A byte is
+    /// written only once both digits are in, so a half-typed edit never reaches
+    /// the game.
+    hex_nibble: Option<u8>,
+    /// `(address, byte before the write)` for the last in-grid edit, so a
+    /// mistyped byte can be put back. Cheat Engine has no undo here and a wrong
+    /// byte in a live game is otherwise unrecoverable; the fill writer already
+    /// set the precedent that a write this tool makes can be taken back.
+    hex_undo: Option<(u64, u8)>,
     /// Screen rect of the hex grid as drawn last frame, so a wheel event over it
     /// can be routed to address stepping instead of to the scroll area.
     hex_grid_rect: Option<egui::Rect>,
@@ -401,6 +410,8 @@ impl GameGeneApp {
             hex_write_type: ValueType::I32,
             hex_write_text: String::new(),
             hex_more: false,
+            hex_nibble: None,
+            hex_undo: None,
             hex_grid_rect: None,
             hex_scroll_accum: 0.0,
             show_struct: false,

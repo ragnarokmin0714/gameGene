@@ -15,7 +15,6 @@ array, with preview, count cap, and undo. Remaining niceties:
 
 ## Memory viewer enhancements
 
-- In-grid byte editing (type over a cell), not only the write box.
 - Highlight values that are valid pointers; "follow pointer" to jump there.
 - Show more than 16 rows at once on a tall window. The wheel now walks the
   address space by rows, so navigation is no longer page-bound; what remains
