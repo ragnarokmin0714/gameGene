@@ -80,7 +80,19 @@ and CI fails after you have pushed.
   publishes. Check `git ls-remote --tags origin` rather than assuming.
 - 0.x semantics: any new feature → **minor**; fixes only → **patch**.
 - **UI changes get a smoke test on Windows before the tag.** Green tests are not
-  evidence that an egui panel renders.
+  evidence that an egui panel renders. Cut a **pre-release** to get a built
+  Windows binary to test with, rather than building locally or publishing a
+  final release you may have to follow with a fix:
+
+  ```
+  version = "0.22.0-rc.1"   →  tag v0.22.0-rc.1   # published as a pre-release
+  smoke test the built artifact
+  version = "0.22.0"        →  tag v0.22.0        # the real thing
+  ```
+
+  A tag containing `-` is marked pre-release by the workflow, so it never shows
+  as "Latest". Keep the changelog section as `[Unreleased]` until the final tag
+  — an rc is a candidate, not a released version.
 - Never rewrite a published commit or move a published tag. Verify against the
   remote first — a local view can be several pushes stale.
 
