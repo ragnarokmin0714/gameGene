@@ -1,14 +1,8 @@
-//! GameGene desktop entry point.
+//! GameGene desktop entry point — window setup only; the UI lives in the lib.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod app;
-mod fonts;
-mod i18n;
-mod icon;
-mod settings;
-mod theme;
-
 use eframe::egui;
+use gamegene_app::{icon, GameGeneApp};
 use gamegene_core::constants::APP_NAME;
 
 fn main() -> eframe::Result<()> {
@@ -25,6 +19,6 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         APP_NAME,
         options,
-        Box::new(|cc| Ok(Box::new(app::GameGeneApp::new(cc)))),
+        Box::new(|cc| Ok(Box::new(GameGeneApp::new(cc)))),
     )
 }

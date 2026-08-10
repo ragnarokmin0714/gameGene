@@ -6,14 +6,15 @@ use super::*;
 impl GameGeneApp {
     /// Translate the current UI mode + inputs into a [`Compare`].
     fn build_compare(&self) -> Result<Compare, String> {
-        let parse = |t: &str| ScanValue::parse(self.value_type, t).map_err(|e| e.to_string());
-        Ok(match self.mode {
-            ScanMode::Exact => Compare::Exact(parse(&self.value_text)?),
-            ScanMode::GreaterThan => Compare::GreaterThan(parse(&self.value_text)?),
-            ScanMode::LessThan => Compare::LessThan(parse(&self.value_text)?),
-            ScanMode::Between => {
-                Compare::Between(parse(&self.value_text)?, parse(&self.value2_text)?)
-            }
+        let parse = |t: &str| ScanValue::parse(self.scan.value_type, t).map_err(|e| e.to_string());
+        Ok(match self.scan.mode {
+            ScanMode::Exact => Compare::Exact(parse(&self.scan.value_text)?),
+            ScanMode::GreaterThan => Compare::GreaterThan(parse(&self.scan.value_text)?),
+            ScanMode::LessThan => Compare::LessThan(parse(&self.scan.value_text)?),
+            ScanMode::Between => Compare::Between(
+                parse(&self.scan.value_text)?,
+                parse(&self.scan.value2_text)?,
+            ),
             ScanMode::Unknown => Compare::Unknown,
             ScanMode::Changed => Compare::Changed,
             ScanMode::Unchanged => Compare::Unchanged,
@@ -25,16 +26,16 @@ impl GameGeneApp {
     /// Tidy up "between" inputs before scanning: fill a missing upper bound with
     /// lower+1, and swap the two if they are the wrong way round.
     fn normalize_between_inputs(&mut self) {
-        if self.mode != ScanMode::Between {
+        if self.scan.mode != ScanMode::Between {
             return;
         }
-        let ty = self.value_type;
+        let ty = self.scan.value_type;
         let is_float = matches!(ty, ValueType::F32 | ValueType::F64);
 
         // Fill an empty upper bound with lower + 1 so "11…" becomes "11…12".
-        if self.value2_text.trim().is_empty() {
-            if let Ok(v) = ScanValue::parse(ty, self.value_text.trim()) {
-                self.value2_text = if is_float {
+        if self.scan.value2_text.trim().is_empty() {
+            if let Ok(v) = ScanValue::parse(ty, self.scan.value_text.trim()) {
+                self.scan.value2_text = if is_float {
                     format!("{}", v.as_f64() + 1.0)
                 } else {
                     format!("{}", v.as_f64() as i64 + 1)
@@ -43,17 +44,17 @@ impl GameGeneApp {
         }
         // Swap if reversed so "28…11" becomes "11…28".
         if let (Ok(a), Ok(b)) = (
-            ScanValue::parse(ty, self.value_text.trim()),
-            ScanValue::parse(ty, self.value2_text.trim()),
+            ScanValue::parse(ty, self.scan.value_text.trim()),
+            ScanValue::parse(ty, self.scan.value2_text.trim()),
         ) {
             if a.as_f64() > b.as_f64() {
-                std::mem::swap(&mut self.value_text, &mut self.value2_text);
+                std::mem::swap(&mut self.scan.value_text, &mut self.scan.value2_text);
             }
         }
     }
 
     pub(super) fn do_first_scan(&mut self) {
-        if self.scan_job.is_some() {
+        if self.scan.scan_job.is_some() {
             return; // a scan is already running
         }
         self.normalize_between_inputs();
@@ -76,13 +77,13 @@ impl GameGeneApp {
         }
         // A fresh scan starts from a fresh view; a display type left over from
         // the last hunt would silently re-interpret the new results.
-        self.display_as = None;
+        self.scan.display_as = None;
         self.status = "Scanning…".into();
-        self.scan_job = Some(ScanJob::first(src, self.value_type, compare));
+        self.scan.scan_job = Some(ScanJob::first(src, self.scan.value_type, compare));
     }
 
     pub(super) fn do_next_scan(&mut self) {
-        if self.scan_job.is_some() {
+        if self.scan.scan_job.is_some() {
             return;
         }
         self.normalize_between_inputs();
@@ -103,20 +104,21 @@ impl GameGeneApp {
             return;
         };
         let style = self
+            .find
             .find_results
             .iter()
             .find(|h| h.addr == addr)
             .map_or(PreviewStyle::Text(TextEncoding::Utf8), |h| h.style);
         let bytes = read_context(src, addr, DETAIL_BYTES);
-        self.find_pinned_text = preview(&bytes, style, DETAIL_CHARS);
-        self.find_pinned = Some(addr);
+        self.find.find_pinned_text = preview(&bytes, style, DETAIL_CHARS);
+        self.find.find_pinned = Some(addr);
     }
 
     /// The type the results list renders — and the type an entry added from it
     /// gets, so the cheat table's set-value box takes the number you can read
     /// (`3000`) and writes the bytes the game wants (`3000.0f`).
     pub(super) fn display_type(&self) -> ValueType {
-        self.display_as.unwrap_or(self.value_type)
+        self.scan.display_as.unwrap_or(self.scan.value_type)
     }
 
     /// Turn the filter inputs into a [`ResultFilter`]. Unparsable or empty
@@ -133,17 +135,17 @@ impl GameGeneApp {
         let num = |t: &str| ScanValue::parse(ty, t.trim()).ok();
         let zero = ScanValue::parse(ty, "0").ok();
         ResultFilter {
-            addr_min: hex(&self.filter_addr_min),
-            addr_max: hex(&self.filter_addr_max),
-            as_type: self.display_as,
-            value: match self.filter_value {
+            addr_min: hex(&self.scan.filter_addr_min),
+            addr_max: hex(&self.scan.filter_addr_max),
+            as_type: self.scan.display_as,
+            value: match self.scan.filter_value {
                 ValueFilter::Any => None,
                 ValueFilter::Positive => zero.map(Compare::GreaterThan),
                 ValueFilter::Negative => zero.map(Compare::LessThan),
                 // Both bounds are needed for a range; with only one typed the
                 // filter waits rather than guessing the other end.
-                ValueFilter::Between => num(&self.filter_lo)
-                    .zip(num(&self.filter_hi))
+                ValueFilter::Between => num(&self.scan.filter_lo)
+                    .zip(num(&self.scan.filter_hi))
                     .map(|(lo, hi)| Compare::Between(lo, hi)),
             },
         }
@@ -160,15 +162,18 @@ impl GameGeneApp {
                     bar_label(ui, tr.filter_addr);
                     ui.label("0x");
                     ui.add(
-                        control_edit(&mut self.filter_addr_min, 110.0).hint_text(tr.filter_from),
+                        control_edit(&mut self.scan.filter_addr_min, 110.0)
+                            .hint_text(tr.filter_from),
                     );
                     ui.label("…0x");
-                    ui.add(control_edit(&mut self.filter_addr_max, 110.0).hint_text(tr.filter_to));
+                    ui.add(
+                        control_edit(&mut self.scan.filter_addr_max, 110.0).hint_text(tr.filter_to),
+                    );
                 });
                 ui.horizontal_wrapped(|ui| {
                     bar_label(ui, tr.filter_value);
                     egui::ComboBox::from_id_source("filter_value")
-                        .selected_text(match self.filter_value {
+                        .selected_text(match self.scan.filter_value {
                             ValueFilter::Any => tr.filter_any,
                             ValueFilter::Positive => tr.filter_pos,
                             ValueFilter::Negative => tr.filter_neg,
@@ -181,20 +186,24 @@ impl GameGeneApp {
                                 (ValueFilter::Negative, tr.filter_neg),
                                 (ValueFilter::Between, tr.m_between),
                             ] {
-                                ui.selectable_value(&mut self.filter_value, v, label);
+                                ui.selectable_value(&mut self.scan.filter_value, v, label);
                             }
                         });
-                    if self.filter_value == ValueFilter::Between {
-                        ui.add(control_edit(&mut self.filter_lo, 90.0).hint_text(tr.value_hint));
+                    if self.scan.filter_value == ValueFilter::Between {
+                        ui.add(
+                            control_edit(&mut self.scan.filter_lo, 90.0).hint_text(tr.value_hint),
+                        );
                         ui.label("…");
-                        ui.add(control_edit(&mut self.filter_hi, 90.0).hint_text(tr.value_hint));
+                        ui.add(
+                            control_edit(&mut self.scan.filter_hi, 90.0).hint_text(tr.value_hint),
+                        );
                     }
                     if ui.button(tr.filter_clear).clicked() {
-                        self.filter_addr_min.clear();
-                        self.filter_addr_max.clear();
-                        self.filter_lo.clear();
-                        self.filter_hi.clear();
-                        self.filter_value = ValueFilter::Any;
+                        self.scan.filter_addr_min.clear();
+                        self.scan.filter_addr_max.clear();
+                        self.scan.filter_lo.clear();
+                        self.scan.filter_hi.clear();
+                        self.scan.filter_value = ValueFilter::Any;
                     }
                 });
                 ui.label(RichText::new(tr.filter_note).weak());
@@ -206,8 +215,9 @@ impl GameGeneApp {
     /// that asks "is a scan in progress?" must use this rather than
     /// `session.is_some()`, or it will see a false gap for the length of a scan.
     pub(super) fn narrowing(&self) -> bool {
-        self.session.is_some()
+        self.scan.session.is_some()
             || self
+                .scan
                 .scan_job
                 .as_ref()
                 .is_some_and(|j| j.kind == JobKind::Next)
@@ -221,12 +231,12 @@ impl GameGeneApp {
             self.status = "Run a first scan before narrowing.".into();
             return;
         };
-        let Some(session) = self.session.take() else {
+        let Some(session) = self.scan.session.take() else {
             self.status = "Run a first scan before narrowing.".into();
             return;
         };
         self.status = "Narrowing…".into();
-        self.scan_job = Some(ScanJob::next(src, Box::new(session), compare));
+        self.scan.scan_job = Some(ScanJob::next(src, Box::new(session), compare));
     }
 
     /// Start the drop-fluctuating-values filter: several `Unchanged` narrowing
@@ -236,11 +246,11 @@ impl GameGeneApp {
     /// so a value that happens to be equal at both survives it; sampling
     /// repeatedly is what makes the filter stick.
     pub(super) fn start_settle_filter(&mut self) {
-        if self.session.is_none() || self.scan_job.is_some() {
+        if self.scan.session.is_none() || self.scan.scan_job.is_some() {
             return;
         }
-        self.settle_left = SETTLE_PASSES;
-        self.settle_next = Some(Instant::now());
+        self.scan.settle_left = SETTLE_PASSES;
+        self.scan.settle_next = Some(Instant::now());
     }
 
     /// Drive the filter: one pass per interval, until the passes run out or the
@@ -253,21 +263,25 @@ impl GameGeneApp {
     /// remove still in the list.
     pub(super) fn tick_settle_filter(&mut self) {
         match settle_step(
-            self.settle_left,
-            self.scan_job.is_some(),
-            self.session.is_some(),
-            self.settle_next.is_none_or(|t| Instant::now() >= t),
+            self.scan.settle_left,
+            self.scan.scan_job.is_some(),
+            self.scan.session.is_some(),
+            self.scan.settle_next.is_none_or(|t| Instant::now() >= t),
         ) {
             SettleStep::Idle => {}
             SettleStep::Stop => {
-                self.settle_left = 0;
-                self.settle_next = None;
+                self.scan.settle_left = 0;
+                self.scan.settle_next = None;
             }
             SettleStep::Run => {
-                self.settle_left -= 1;
-                self.settle_next = Some(Instant::now() + Duration::from_millis(SETTLE_INTERVAL_MS));
+                self.scan.settle_left -= 1;
+                self.scan.settle_next =
+                    Some(Instant::now() + Duration::from_millis(SETTLE_INTERVAL_MS));
                 self.narrow_with(Compare::Unchanged);
-                self.status = format!("Dropping fluctuating values… {} left", self.settle_left);
+                self.status = format!(
+                    "Dropping fluctuating values… {} left",
+                    self.scan.settle_left
+                );
             }
         }
     }
@@ -276,14 +290,14 @@ impl GameGeneApp {
     /// if the user cancelled) and clear the job. Called every frame from the
     /// update loop.
     pub(super) fn poll_scan_job(&mut self) {
-        let Some(job) = self.scan_job.as_mut() else {
+        let Some(job) = self.scan.scan_job.as_mut() else {
             return;
         };
         let cancelling = job.is_cancelling();
         let Some(done) = job.poll() else {
             return;
         };
-        self.scan_job = None;
+        self.scan.scan_job = None;
         match done {
             JobDone::First(result) => {
                 if cancelling {
@@ -305,7 +319,7 @@ impl GameGeneApp {
                         } else {
                             format!("First scan: {} matches", s.len())
                         };
-                        self.session = Some(s);
+                        self.scan.session = Some(s);
                     }
                     Err(e) => self.status = e.to_string(),
                 }
@@ -315,7 +329,7 @@ impl GameGeneApp {
                 let session = *session;
                 if cancelling {
                     self.status = "Scan cancelled".into();
-                    self.session = Some(session);
+                    self.scan.session = Some(session);
                     return;
                 }
                 match result {
@@ -326,11 +340,11 @@ impl GameGeneApp {
                     }
                     Ok(()) => {
                         self.status = format!("Narrowed to {} matches", session.len());
-                        self.session = Some(session);
+                        self.scan.session = Some(session);
                     }
                     Err(e) => {
                         self.status = e.to_string();
-                        self.session = Some(session);
+                        self.scan.session = Some(session);
                     }
                 }
             }
@@ -342,13 +356,13 @@ impl GameGeneApp {
             self.status = "Attach to a process first.".into();
             return;
         };
-        let query = self.find_query.trim();
+        let query = self.find.find_query.trim();
         if query.is_empty() {
             return;
         }
         // Text runs both encodings and keeps whichever matched, so a game's
         // choice of string representation never has to be guessed.
-        let passes: Vec<(Pattern, &'static str, PreviewStyle)> = match self.find_mode {
+        let passes: Vec<(Pattern, &'static str, PreviewStyle)> = match self.find.find_mode {
             FindMode::Text => vec![
                 (
                     text_pattern(query, TextEncoding::Utf8),
@@ -402,15 +416,15 @@ impl GameGeneApp {
         };
         // The old pin points into the previous search's results; keeping it open
         // would show text unrelated to what is now listed.
-        self.find_pinned = None;
-        self.find_pinned_text.clear();
-        self.find_results = hits;
+        self.find.find_pinned = None;
+        self.find.find_pinned_text.clear();
+        self.find.find_results = hits;
     }
 
     /// Parse the group-scan query into typed queries (at least two), reporting
     /// problems in the status line.
     fn parse_group_values(&mut self) -> Option<Vec<GroupQuery>> {
-        let queries = match parse_group_query(self.value_type, &self.group_query) {
+        let queries = match parse_group_query(self.scan.value_type, &self.group_query) {
             Ok(q) => q,
             Err(e) => {
                 self.status = e;
@@ -552,10 +566,10 @@ impl GameGeneApp {
             ui.horizontal(|ui| {
                 ui.label(tr.ty);
                 egui::ComboBox::from_id_source("vt")
-                    .selected_text(self.value_type.label())
+                    .selected_text(self.scan.value_type.label())
                     .show_ui(ui, |ui| {
                         for t in ValueType::ALL {
-                            ui.selectable_value(&mut self.value_type, t, t.label());
+                            ui.selectable_value(&mut self.scan.value_type, t, t.label());
                         }
                     });
 
@@ -569,31 +583,33 @@ impl GameGeneApp {
                 } else {
                     &ScanMode::FIRST
                 };
-                if !modes.contains(&self.mode) {
-                    self.mode = modes[0];
+                if !modes.contains(&self.scan.mode) {
+                    self.scan.mode = modes[0];
                 }
                 egui::ComboBox::from_id_source("mode")
-                    .selected_text(self.mode.label(tr))
+                    .selected_text(self.scan.mode.label(tr))
                     .show_ui(ui, |ui| {
                         for m in modes {
-                            ui.selectable_value(&mut self.mode, *m, m.label(tr));
+                            ui.selectable_value(&mut self.scan.mode, *m, m.label(tr));
                         }
                     });
             });
 
             ui.horizontal(|ui| {
-                if self.mode.needs_value() {
-                    ui.add(control_edit(&mut self.value_text, 120.0).hint_text(tr.value_hint));
+                if self.scan.mode.needs_value() {
+                    ui.add(control_edit(&mut self.scan.value_text, 120.0).hint_text(tr.value_hint));
                 }
-                if self.mode.needs_two() {
+                if self.scan.mode.needs_two() {
                     ui.label("…");
-                    ui.add(control_edit(&mut self.value2_text, 120.0).hint_text(tr.value_hint));
+                    ui.add(
+                        control_edit(&mut self.scan.value2_text, 120.0).hint_text(tr.value_hint),
+                    );
                 }
             });
 
             // While a scan runs on the worker thread, replace the buttons with a
             // progress bar and a cancel button; keep repainting so it animates.
-            if let Some(job) = self.scan_job.as_mut() {
+            if let Some(job) = self.scan.scan_job.as_mut() {
                 let label = match job.kind {
                     JobKind::First => tr.scanning,
                     JobKind::Next => tr.narrowing,
@@ -632,13 +648,13 @@ impl GameGeneApp {
                         }
                     });
                     if ui.button(tr.reset).clicked() {
-                        self.session = None;
-                        self.mode = ScanMode::Exact;
-                        self.settle_left = 0;
-                        self.settle_next = None;
+                        self.scan.session = None;
+                        self.scan.mode = ScanMode::Exact;
+                        self.scan.settle_left = 0;
+                        self.scan.settle_next = None;
                         self.status = "Scan reset".into();
                     }
-                    if let Some(s) = &self.session {
+                    if let Some(s) = &self.scan.session {
                         ui.label(RichText::new(format!("{} {}", s.len(), tr.matches)).weak());
                     }
                 });
@@ -653,25 +669,25 @@ impl GameGeneApp {
                 bar_label(ui, tr.show_as);
                 let current = self.display_type();
                 egui::ComboBox::from_id_source("display_as")
-                    .selected_text(match self.display_as {
+                    .selected_text(match self.scan.display_as {
                         None => tr.show_as_scan,
                         Some(t) => t.label(),
                     })
                     .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.display_as, None, tr.show_as_scan)
+                        ui.selectable_value(&mut self.scan.display_as, None, tr.show_as_scan)
                             .on_hover_text(tr.show_as_hint);
                         for t in ValueType::ALL {
-                            ui.selectable_value(&mut self.display_as, Some(t), t.label());
+                            ui.selectable_value(&mut self.scan.display_as, Some(t), t.label());
                         }
                     });
-                if self.display_as.is_some() {
+                if self.scan.display_as.is_some() {
                     ui.label(RichText::new(format!("({})", current.label())).weak());
                 }
             });
             self.filter_bar(ui);
 
             let filter = self.build_result_filter();
-            let (addrs, shown, total) = match self.session.as_ref() {
+            let (addrs, shown, total) = match self.scan.session.as_ref() {
                 Some(s) if filter.is_active() => {
                     let (matches, kept) = s.filtered_matches(&filter);
                     (
@@ -723,23 +739,25 @@ impl GameGeneApp {
 
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_source("findmode")
-                .selected_text(match self.find_mode {
+                .selected_text(match self.find.find_mode {
                     FindMode::Text => tr.find_text,
                     FindMode::Aob => tr.find_aob,
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.find_mode, FindMode::Text, tr.find_text)
+                    ui.selectable_value(&mut self.find.find_mode, FindMode::Text, tr.find_text)
                         .on_hover_text(tr.find_text_hint);
-                    ui.selectable_value(&mut self.find_mode, FindMode::Aob, tr.find_aob);
+                    ui.selectable_value(&mut self.find.find_mode, FindMode::Aob, tr.find_aob);
                 });
-            let resp = ui.add(control_edit(&mut self.find_query, 220.0).hint_text(tr.find_hint));
+            let resp =
+                ui.add(control_edit(&mut self.find.find_query, 220.0).hint_text(tr.find_hint));
             let entered = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.button(tr.find_search).clicked() || entered {
                 do_find = true;
             }
-            if !self.find_results.is_empty() {
+            if !self.find.find_results.is_empty() {
                 ui.label(
-                    RichText::new(format!("{} {}", self.find_results.len(), tr.matches)).weak(),
+                    RichText::new(format!("{} {}", self.find.find_results.len(), tr.matches))
+                        .weak(),
                 );
             }
         });
@@ -751,7 +769,7 @@ impl GameGeneApp {
 
         // The pinned pane is above the list and fixed in height, so picking
         // through hits does not make the text you are reading jump around.
-        if let Some(addr) = self.find_pinned {
+        if let Some(addr) = self.find.find_pinned {
             ui.horizontal(|ui| {
                 ui.monospace(
                     RichText::new(format!("{addr:#014X}"))
@@ -788,7 +806,7 @@ impl GameGeneApp {
                     // Selectable so it can be copied out — the whole reason a
                     // hover tooltip was not enough.
                     ui.add(
-                        egui::Label::new(RichText::new(&self.find_pinned_text).monospace())
+                        egui::Label::new(RichText::new(&self.find.find_pinned_text).monospace())
                             .selectable(true)
                             .wrap(),
                     );
@@ -804,8 +822,8 @@ impl GameGeneApp {
                     .num_columns(3)
                     .striped(true)
                     .show(ui, |ui| {
-                        for hit in &self.find_results {
-                            let selected = self.find_pinned == Some(hit.addr);
+                        for hit in &self.find.find_results {
+                            let selected = self.find.find_pinned == Some(hit.addr);
                             let label = if hit.encoding.is_empty() {
                                 format!("{:#014x}", hit.addr)
                             } else {
@@ -840,8 +858,8 @@ impl GameGeneApp {
             self.pin_find_hit(addr);
         }
         if unpin {
-            self.find_pinned = None;
-            self.find_pinned_text.clear();
+            self.find.find_pinned = None;
+            self.find.find_pinned_text.clear();
         }
         if let Some(addr) = find_add {
             self.add_to_table(addr, self.display_type());
@@ -862,8 +880,8 @@ impl GameGeneApp {
             // text that names it, and a few KB beats scanning the address space.
             let lo = addr.saturating_sub(FIND_RANGE_HALF);
             let hi = addr.saturating_add(FIND_RANGE_HALF);
-            self.filter_addr_min = format!("{lo:X}");
-            self.filter_addr_max = format!("{hi:X}");
+            self.scan.filter_addr_min = format!("{lo:X}");
+            self.scan.filter_addr_max = format!("{hi:X}");
             self.scan_tab = ScanTab::Value;
             self.status = format!("Results filtered to {lo:#X}…{hi:#X}");
         }
@@ -876,10 +894,10 @@ impl GameGeneApp {
         ui.horizontal(|ui| {
             ui.label(tr.ty);
             egui::ComboBox::from_id_source("group_vt")
-                .selected_text(self.value_type.label())
+                .selected_text(self.scan.value_type.label())
                 .show_ui(ui, |ui| {
                     for t in ValueType::ALL {
-                        ui.selectable_value(&mut self.value_type, t, t.label());
+                        ui.selectable_value(&mut self.scan.value_type, t, t.label());
                     }
                 });
         });
@@ -942,7 +960,7 @@ impl GameGeneApp {
         }
         // Live interpretation of the query: floats become v…v+1 ranges, so
         // typing `12` immediately shows the `12…13` that will be searched.
-        if let Ok(qs) = parse_group_query(self.value_type, &self.group_query) {
+        if let Ok(qs) = parse_group_query(self.scan.value_type, &self.group_query) {
             if qs.iter().any(|q| matches!(q, GroupQuery::Range(..))) {
                 let ranges: Vec<String> = qs.iter().map(group_query_label).collect();
                 ui.label(
@@ -965,7 +983,7 @@ impl GameGeneApp {
         let mut add_addr = None;
         let mut goto_addr = None;
         let src = self.source.as_deref();
-        let vt = self.value_type;
+        let vt = self.scan.value_type;
         egui::ScrollArea::vertical()
             .id_source("group_results")
             .max_height(ui.available_height())
@@ -1024,7 +1042,7 @@ impl GameGeneApp {
                     });
             });
         if let Some(addr) = add_addr {
-            self.add_to_table(addr, self.value_type);
+            self.add_to_table(addr, self.scan.value_type);
         }
         if let Some(a) = goto_addr {
             self.open_hex_at(a);

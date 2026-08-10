@@ -18,6 +18,24 @@ breaking changes).
   mistyped byte in a live game is otherwise unrecoverable; the fill writer had
   already set the precedent that a write this tool makes can be taken back.
 
+### Changed
+- **`gamegene-app` is a library with a twelve-line binary on top.** A UI whose
+  only entry point is a `[[bin]]` cannot be reached from a test at all, which
+  is why `tests/layout_probe.rs` *reimplemented* the layout it was checking and
+  carried a comment asking whoever changed the real code to remember to change
+  the copy. It now reads the app's own `theme::CONTROL_HEIGHT` and applies the
+  app's own spacing, so it measures what ships. Every defect this crate has
+  shipped has been a state-machine bug, and there are now three tests driving
+  the real scan panel through a real `egui::Context` — including the 0.18.0 one
+  where a chosen narrowing mode snapped back to `Exact`.
+- **Panel state is owned by the panel.** `GameGeneApp` had grown to 77 loose
+  fields; the scan, find and memory-viewer state now live in `ScanPanel`,
+  `FindPanel` and `HexView` (51 fields left at the top level). This is the
+  structural cause of the 0.18.0 bugs rather than a tidy-up: "is a scan in
+  progress?" was answered independently in several places, and a narrowing pass
+  `take()`s the session, so code reading `session.is_some()` saw a gap that
+  meant "no scan yet".
+
 ### Fixed
 - **The inspector no longer lags a frame behind a write.** Typed edits are
   applied *before* the window reads its 256-byte page, so the hex grid, the

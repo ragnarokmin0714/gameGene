@@ -262,10 +262,10 @@ impl GameGeneApp {
                 });
 
                 if let Some(a) = goto_addr {
-                    self.show_hex = true;
-                    self.hex_addr = a & !0xF;
-                    self.hex_sel = Some(a);
-                    self.hex_addr_input = format!("{a:X}");
+                    self.hex.show_hex = true;
+                    self.hex.hex_addr = a & !0xF;
+                    self.hex.hex_sel = Some(a);
+                    self.hex.hex_addr_input = format!("{a:X}");
                 }
                 if let Some(id) = remove_id {
                     self.table.remove(id);

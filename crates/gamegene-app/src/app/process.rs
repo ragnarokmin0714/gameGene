@@ -9,7 +9,7 @@ impl GameGeneApp {
                 self.source = Some(Arc::from(src));
                 self.attached_name = format!("{name} ({pid})");
                 self.attached_game = name.clone();
-                self.session = None;
+                self.scan.session = None;
                 self.status = format!("Attached to {name} (pid {pid})");
             }
             Err(e) => {
@@ -57,7 +57,7 @@ impl GameGeneApp {
                         self.source = None;
                         self.attached_name.clear();
                         self.attached_game.clear();
-                        self.session = None;
+                        self.scan.session = None;
                         self.status = "Detached".into();
                     }
                 });

@@ -183,19 +183,14 @@ struct Persisted {
     keys: KeyBindings,
 }
 
-pub struct GameGeneApp {
-    // Attachment
-    processes: Vec<ProcessInfo>,
-    filter: String,
-    source: Option<Arc<dyn MemorySource>>,
-    attached_name: String,
-    /// Raw attached process name (no pid), for defaulting the save-table
-    /// file name to the game being edited.
-    attached_game: String,
-    selected_pid: Option<u32>,
-    /// Last foreground process that wasn't ourselves — the "detect game" target.
-    last_foreground: Option<ProcessInfo>,
-
+/// Everything the single-value scan tab owns: what is being scanned for, the
+/// candidate set, and how the results are shown.
+///
+/// Grouped because "is a scan in progress?" was answered differently in
+/// different places when these lived loose on `GameGeneApp` — a narrowing pass
+/// `take()`s the session, and code that read `session.is_some()` directly saw a
+/// gap that meant "no scan yet". One owner, one answer.
+struct ScanPanel {
     // Scan controls
     value_type: ValueType,
     mode: ScanMode,
@@ -209,7 +204,6 @@ pub struct GameGeneApp {
     /// the next one is due. Zero means the filter isn't running.
     settle_left: u8,
     settle_next: Option<Instant>,
-
     /// Type the results list renders values as, when it should differ from the
     /// type being scanned. `None` follows the scan type.
     ///
@@ -219,20 +213,16 @@ pub struct GameGeneApp {
     /// huge integer (2135.0f shows as 1157984256). Rendering as Float turns the
     /// list back into numbers you recognize, without touching the session.
     display_as: Option<ValueType>,
-
     // Results filter — a view over the candidates, not a narrowing step.
     filter_addr_min: String,
     filter_addr_max: String,
     filter_value: ValueFilter,
     filter_lo: String,
     filter_hi: String,
+}
 
-    // Cheat table
-    table: CheatTable,
-    entry_counter: u32,
-    /// Whether the "clear the whole table" confirmation is showing.
-    confirm_clear: bool,
-
+/// The find tab: the query, its hits, and the hit pinned open for reading.
+struct FindPanel {
     // Find (byte / text search)
     find_query: String,
     find_mode: FindMode,
@@ -242,12 +232,114 @@ pub struct GameGeneApp {
     /// per frame would be thousands of syscalls a second for a list that only
     /// ever shows a screenful.
     find_results: Vec<FindHit>,
+    find_pinned_text: String,
     /// The hit whose surroundings are pinned open below the list, and the text
     /// read there. Pinned because a hover tooltip vanishes the moment the
     /// pointer moves toward it — unreadable for anything longer than a glance,
     /// and impossible to copy from.
     find_pinned: Option<u64>,
-    find_pinned_text: String,
+}
+
+/// The memory viewer window: where it is looking, what is selected, and any
+/// edit in progress.
+struct HexView {
+    // Memory viewer
+    show_hex: bool,
+    hex_addr_input: String,
+    hex_addr: u64,
+    hex_sel: Option<u64>,
+    hex_write_type: ValueType,
+    hex_write_text: String,
+    /// Show every interpreted type in the memory viewer, not just the common few.
+    hex_more: bool,
+    /// Screen rect of the hex grid as drawn last frame, so a wheel event over it
+    /// can be routed to address stepping instead of to the scroll area.
+    hex_grid_rect: Option<egui::Rect>,
+    /// Leftover wheel travel not yet worth a whole row, so a trackpad's fine
+    /// scrolling accumulates instead of being rounded away every frame.
+    hex_scroll_accum: f32,
+    /// High nibble of a byte being typed over the hex grid, if any. A byte is
+    /// written only once both digits are in, so a half-typed edit never reaches
+    /// the game.
+    hex_nibble: Option<u8>,
+    /// `(address, byte before the write)` for the last in-grid edit, so a
+    /// mistyped byte can be put back. Cheat Engine has no undo here and a wrong
+    /// byte in a live game is otherwise unrecoverable; the fill writer already
+    /// set the precedent that a write this tool makes can be taken back.
+    hex_undo: Option<(u64, u8)>,
+}
+
+impl Default for ScanPanel {
+    fn default() -> Self {
+        ScanPanel {
+            // Int32 is where a hunt starts: it also covers positive floats and
+            // small 64-bit values (see `display_as`).
+            value_type: ValueType::I32,
+            mode: ScanMode::Exact,
+            value_text: String::new(),
+            value2_text: String::new(),
+            session: None,
+            scan_job: None,
+            settle_left: 0,
+            settle_next: None,
+            display_as: None,
+            filter_addr_min: String::new(),
+            filter_addr_max: String::new(),
+            filter_value: ValueFilter::default(),
+            filter_lo: String::new(),
+            filter_hi: String::new(),
+        }
+    }
+}
+
+impl Default for FindPanel {
+    fn default() -> Self {
+        FindPanel {
+            find_query: String::new(),
+            find_mode: FindMode::Text,
+            find_results: Vec::new(),
+            find_pinned_text: String::new(),
+            find_pinned: None,
+        }
+    }
+}
+
+impl Default for HexView {
+    fn default() -> Self {
+        HexView {
+            show_hex: false,
+            hex_addr_input: String::new(),
+            hex_addr: 0,
+            hex_sel: None,
+            hex_write_type: ValueType::I32,
+            hex_write_text: String::new(),
+            hex_more: false,
+            hex_grid_rect: None,
+            hex_scroll_accum: 0.0,
+            hex_nibble: None,
+            hex_undo: None,
+        }
+    }
+}
+
+pub struct GameGeneApp {
+    // Attachment
+    processes: Vec<ProcessInfo>,
+    filter: String,
+    source: Option<Arc<dyn MemorySource>>,
+    attached_name: String,
+    /// Raw attached process name (no pid), for defaulting the save-table
+    /// file name to the game being edited.
+    attached_game: String,
+    selected_pid: Option<u32>,
+    /// Last foreground process that wasn't ourselves — the "detect game" target.
+    last_foreground: Option<ProcessInfo>,
+
+    // Cheat table
+    table: CheatTable,
+    entry_counter: u32,
+    /// Whether the "clear the whole table" confirmation is showing.
+    confirm_clear: bool,
 
     // Which scan tab is active (single value vs. group of values)
     scan_tab: ScanTab,
@@ -281,31 +373,6 @@ pub struct GameGeneApp {
     /// Target address for the next revalidation pass — where the value lives in
     /// the *current* run, which is not where it lived when the paths were found.
     ptr_target_input: String,
-
-    // Memory viewer
-    show_hex: bool,
-    hex_addr: u64,
-    hex_addr_input: String,
-    hex_sel: Option<u64>,
-    hex_write_type: ValueType,
-    hex_write_text: String,
-    /// Show every interpreted type in the memory viewer, not just the common few.
-    hex_more: bool,
-    /// High nibble of a byte being typed over the hex grid, if any. A byte is
-    /// written only once both digits are in, so a half-typed edit never reaches
-    /// the game.
-    hex_nibble: Option<u8>,
-    /// `(address, byte before the write)` for the last in-grid edit, so a
-    /// mistyped byte can be put back. Cheat Engine has no undo here and a wrong
-    /// byte in a live game is otherwise unrecoverable; the fill writer already
-    /// set the precedent that a write this tool makes can be taken back.
-    hex_undo: Option<(u64, u8)>,
-    /// Screen rect of the hex grid as drawn last frame, so a wheel event over it
-    /// can be routed to address stepping instead of to the scroll area.
-    hex_grid_rect: Option<egui::Rect>,
-    /// Leftover wheel travel not yet worth a whole row, so a trackpad's fine
-    /// scrolling accumulates instead of being rounded away every frame.
-    hex_scroll_accum: f32,
 
     // Structure / array dissection
     show_struct: bool,
@@ -345,6 +412,12 @@ pub struct GameGeneApp {
     status: String,
     last_freeze: Instant,
     started: Instant,
+    /// The single-value scan tab.
+    scan: ScanPanel,
+    /// The find tab.
+    find: FindPanel,
+    /// The memory viewer window.
+    hex: HexView,
 }
 
 impl GameGeneApp {
@@ -354,13 +427,28 @@ impl GameGeneApp {
             .storage
             .and_then(|s| eframe::get_value(s, eframe::APP_KEY))
             .unwrap_or_default();
+        Self::build(&cc.egui_ctx, saved)
+    }
 
+    /// Build against a bare [`egui::Context`], with default settings.
+    ///
+    /// `CreationContext` only exists inside eframe's startup, so without this
+    /// the app cannot be constructed anywhere else — which is why the UI went
+    /// untested and its layout probe had to reimplement what it was checking.
+    pub fn with_context(ctx: &egui::Context) -> Self {
+        Self::build(ctx, Persisted::default())
+    }
+
+    fn build(egui_ctx: &egui::Context, saved: Persisted) -> Self {
         // Install fonts up front: default sans + a CJK fallback so Traditional
         // Chinese renders. The serif face is swapped in later if the Claude
         // theme is chosen.
         let cjk_font = fonts::load_cjk();
-        fonts::apply(&cc.egui_ctx, false, &cjk_font);
+        fonts::apply(egui_ctx, false, &cjk_font);
         GameGeneApp {
+            scan: ScanPanel::default(),
+            find: FindPanel::default(),
+            hex: HexView::default(),
             processes: list_processes(),
             filter: String::new(),
             source: None,
@@ -368,28 +456,9 @@ impl GameGeneApp {
             attached_game: String::new(),
             selected_pid: None,
             last_foreground: None,
-            value_type: ValueType::I32,
-            mode: ScanMode::Exact,
-            value_text: String::new(),
-            value2_text: String::new(),
-            session: None,
-            scan_job: None,
-            settle_left: 0,
-            settle_next: None,
-            display_as: None,
-            filter_addr_min: String::new(),
-            filter_addr_max: String::new(),
-            filter_value: ValueFilter::default(),
-            filter_lo: String::new(),
-            filter_hi: String::new(),
             table: CheatTable::new(),
             entry_counter: 0,
             confirm_clear: false,
-            find_query: String::new(),
-            find_mode: FindMode::Text,
-            find_results: Vec::new(),
-            find_pinned: None,
-            find_pinned_text: String::new(),
             scan_tab: ScanTab::default(),
             group_query: String::new(),
             group_span: 512,
@@ -403,17 +472,6 @@ impl GameGeneApp {
             ptr_paths: Vec::new(),
             ptr_initial: 0,
             ptr_target_input: String::new(),
-            show_hex: false,
-            hex_addr: 0,
-            hex_addr_input: String::new(),
-            hex_sel: None,
-            hex_write_type: ValueType::I32,
-            hex_write_text: String::new(),
-            hex_more: false,
-            hex_nibble: None,
-            hex_undo: None,
-            hex_grid_rect: None,
-            hex_scroll_accum: 0.0,
             show_struct: false,
             struct_base: 0,
             struct_base_input: String::new(),
@@ -630,4 +688,70 @@ fn read_slot(src: &dyn MemorySource, addr: u64) -> Option<(usize, [u8; 8])> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gamegene_core::mock::MockMemory;
+
+    const BASE: u64 = 0x10_000;
+
+    /// An app with a mock process attached and one finished scan, so the panel
+    /// has a candidate set to narrow.
+    fn app_with_session(ctx: &egui::Context) -> GameGeneApp {
+        let mut app = GameGeneApp::with_context(ctx);
+        let mem = MockMemory::new(BASE, 4096);
+        app.scan.session =
+            Some(ScanSession::first_scan(&mem, ValueType::I32, Compare::Unknown).unwrap());
+        app.source = Some(Arc::new(mem));
+        app
+    }
+
+    /// Shipped in 0.18.0: picking a narrowing mode and watching it snap back to
+    /// `Exact`. Driven through the real panel — the layout probe reimplements
+    /// its geometry, so nothing before this exercised the panel's own state.
+    #[test]
+    fn a_chosen_narrowing_mode_survives_a_frame() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_session(&ctx);
+        app.scan.mode = ScanMode::Decreased;
+
+        let _ = ctx.run(Default::default(), |ctx| app.scan_panel(ctx));
+
+        assert!(
+            app.scan.mode == ScanMode::Decreased,
+            "a mode the user picked must not be replaced while a scan is live"
+        );
+    }
+
+    /// After an unknown-value scan the carried-over mode is gone from the list,
+    /// and the useful fallback is a relative comparison — never `Exact`, which
+    /// is a value the user would have typed into the first scan.
+    #[test]
+    fn an_unknown_scan_falls_back_to_a_relative_mode() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_session(&ctx);
+        app.scan.mode = ScanMode::Unknown;
+
+        let _ = ctx.run(Default::default(), |ctx| app.scan_panel(ctx));
+
+        assert!(
+            app.scan.mode == ScanMode::Changed,
+            "unknown is not a narrowing mode; the fallback must be relative"
+        );
+    }
+
+    /// With nothing scanned the first-scan modes are what is on offer, so a
+    /// relative mode left over from a previous hunt has to give way.
+    #[test]
+    fn without_a_session_a_relative_mode_gives_way() {
+        let ctx = egui::Context::default();
+        let mut app = GameGeneApp::with_context(&ctx);
+        app.scan.mode = ScanMode::Decreased;
+
+        let _ = ctx.run(Default::default(), |ctx| app.scan_panel(ctx));
+
+        assert!(app.scan.mode == ScanMode::Exact);
+    }
 }

@@ -54,20 +54,20 @@ impl GameGeneApp {
             }
             Action::Save => self.save_table(),
             Action::Load => self.load_table(),
-            Action::ToggleMemory => self.show_hex = !self.show_hex,
+            Action::ToggleMemory => self.hex.show_hex = !self.hex.show_hex,
             Action::FirstScan => {
-                if self.session.is_none() {
+                if self.scan.session.is_none() {
                     self.do_first_scan();
                 }
             }
             Action::NextScan => {
-                if self.session.is_some() {
+                if self.scan.session.is_some() {
                     self.do_next_scan();
                 }
             }
             Action::ResetScan => {
-                self.session = None;
-                self.mode = ScanMode::Exact;
+                self.scan.session = None;
+                self.scan.mode = ScanMode::Exact;
                 self.status = "Scan reset".into();
             }
         }
@@ -147,7 +147,7 @@ impl GameGeneApp {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.toggle_value(&mut self.show_settings, tr.settings);
                     ui.toggle_value(&mut self.show_struct, tr.arr_view);
-                    ui.toggle_value(&mut self.show_hex, tr.mem_view);
+                    ui.toggle_value(&mut self.hex.show_hex, tr.mem_view);
                     egui::ComboBox::from_id_source("lang")
                         .selected_text(match self.lang {
                             Lang::En => "English",

@@ -13,11 +13,11 @@ const HEX_SCROLL_STEP: f32 = 20.0;
 impl GameGeneApp {
     /// Open the memory viewer focused on `a` (row-aligned, byte selected).
     pub(super) fn open_hex_at(&mut self, a: u64) {
-        self.show_hex = true;
+        self.hex.show_hex = true;
         let focus = focus_on(a);
-        self.hex_addr = focus.window;
-        self.hex_sel = Some(focus.selected);
-        self.hex_addr_input = format!("{a:X}");
+        self.hex.hex_addr = focus.window;
+        self.hex.hex_sel = Some(focus.selected);
+        self.hex.hex_addr_input = format!("{a:X}");
     }
 
     /// Move the selected byte with the arrow keys, scrolling the window when the
@@ -27,7 +27,7 @@ impl GameGeneApp {
     /// shortcut is being re-bound, so typing an address never also walks the
     /// grid.
     fn hex_keyboard_nav(&mut self, ctx: &egui::Context) {
-        let Some(sel) = self.hex_sel else { return };
+        let Some(sel) = self.hex.hex_sel else { return };
         if ctx.wants_keyboard_input() || self.capturing.is_some() {
             return;
         }
@@ -63,7 +63,7 @@ impl GameGeneApp {
         };
         // Moving away abandons a half-typed byte rather than completing it
         // somewhere the user is no longer looking.
-        self.hex_nibble = None;
+        self.hex.hex_nibble = None;
         self.select_byte(next);
     }
 
@@ -71,13 +71,13 @@ impl GameGeneApp {
     /// outside — so the grid stays row-aligned and the address column keeps its
     /// familiar step.
     fn select_byte(&mut self, addr: u64) {
-        self.hex_sel = Some(addr);
-        if addr < self.hex_addr {
-            let rows = (self.hex_addr - addr).div_ceil(HEX_ROW_BYTES);
-            self.hex_addr = self.hex_addr.saturating_sub(rows * HEX_ROW_BYTES);
-        } else if addr >= self.hex_addr + HEX_PAGE_BYTES {
-            let rows = (addr - (self.hex_addr + HEX_PAGE_BYTES)).div_ceil(HEX_ROW_BYTES) + 1;
-            self.hex_addr = self.hex_addr.saturating_add(rows * HEX_ROW_BYTES);
+        self.hex.hex_sel = Some(addr);
+        if addr < self.hex.hex_addr {
+            let rows = (self.hex.hex_addr - addr).div_ceil(HEX_ROW_BYTES);
+            self.hex.hex_addr = self.hex.hex_addr.saturating_sub(rows * HEX_ROW_BYTES);
+        } else if addr >= self.hex.hex_addr + HEX_PAGE_BYTES {
+            let rows = (addr - (self.hex.hex_addr + HEX_PAGE_BYTES)).div_ceil(HEX_ROW_BYTES) + 1;
+            self.hex.hex_addr = self.hex.hex_addr.saturating_add(rows * HEX_ROW_BYTES);
         }
     }
 
@@ -90,12 +90,12 @@ impl GameGeneApp {
     /// leave the inspector a frame behind, showing the value the user just
     /// replaced.
     fn hex_type_edit(&mut self, ctx: &egui::Context) {
-        let Some(sel) = self.hex_sel else { return };
+        let Some(sel) = self.hex.hex_sel else { return };
         if ctx.wants_keyboard_input() || self.capturing.is_some() {
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.hex_nibble = None;
+            self.hex.hex_nibble = None;
             return;
         }
         // Text events rather than key codes: they already account for keyboard
@@ -116,8 +116,8 @@ impl GameGeneApp {
             let Some(digit) = c.to_digit(16) else {
                 continue; // ignore anything that is not a hex digit
             };
-            match self.hex_nibble.take() {
-                None => self.hex_nibble = Some(digit as u8),
+            match self.hex.hex_nibble.take() {
+                None => self.hex.hex_nibble = Some(digit as u8),
                 Some(high) => {
                     self.write_byte(cur, (high << 4) | digit as u8);
                     // Advance like a hex editor, so a run of bytes can be typed
@@ -140,7 +140,7 @@ impl GameGeneApp {
         match src.write(addr, &[byte]) {
             Ok(()) => {
                 if had.is_some() {
-                    self.hex_undo = Some((addr, before[0]));
+                    self.hex.hex_undo = Some((addr, before[0]));
                 }
                 self.status = format!("{addr:#014X} = {byte:02X}");
             }
@@ -152,7 +152,7 @@ impl GameGeneApp {
 
     /// Put back the byte the last in-grid edit overwrote.
     fn undo_byte(&mut self) {
-        let Some((addr, byte)) = self.hex_undo.take() else {
+        let Some((addr, byte)) = self.hex.hex_undo.take() else {
             return;
         };
         let Some(src) = self.source.as_deref() else {
@@ -165,7 +165,7 @@ impl GameGeneApp {
     }
 
     pub(super) fn hex_window(&mut self, ctx: &egui::Context) {
-        if !self.show_hex {
+        if !self.hex.show_hex {
             return;
         }
         self.hex_keyboard_nav(ctx);
@@ -204,23 +204,23 @@ impl GameGeneApp {
                 // one the wheel just asked for.
                 let over_grid = ctx
                     .pointer_latest_pos()
-                    .is_some_and(|p| self.hex_grid_rect.is_some_and(|r| r.contains(p)));
+                    .is_some_and(|p| self.hex.hex_grid_rect.is_some_and(|r| r.contains(p)));
                 if over_grid {
-                    self.hex_scroll_accum += ui.input(|i| i.raw_scroll_delta.y);
+                    self.hex.hex_scroll_accum += ui.input(|i| i.raw_scroll_delta.y);
                     // Positive delta is a scroll *up*, which reveals lower
                     // addresses — the row above the current top.
-                    let rows = (self.hex_scroll_accum / HEX_SCROLL_STEP) as i64;
+                    let rows = (self.hex.hex_scroll_accum / HEX_SCROLL_STEP) as i64;
                     if rows != 0 {
-                        self.hex_scroll_accum -= rows as f32 * HEX_SCROLL_STEP;
+                        self.hex.hex_scroll_accum -= rows as f32 * HEX_SCROLL_STEP;
                         let bytes = rows.unsigned_abs() * HEX_ROW_BYTES;
-                        self.hex_addr = if rows > 0 {
-                            self.hex_addr.saturating_sub(bytes)
+                        self.hex.hex_addr = if rows > 0 {
+                            self.hex.hex_addr.saturating_sub(bytes)
                         } else {
-                            self.hex_addr.saturating_add(bytes)
+                            self.hex.hex_addr.saturating_add(bytes)
                         };
                     }
                 } else {
-                    self.hex_scroll_accum = 0.0;
+                    self.hex.hex_scroll_accum = 0.0;
                 }
 
                 // Windowed read: only the visible 256 bytes, so this is cheap.
@@ -231,7 +231,7 @@ impl GameGeneApp {
                 let got = self
                     .source
                     .as_deref()
-                    .map(|s| read_prefix(s, self.hex_addr, &mut buf))
+                    .map(|s| read_prefix(s, self.hex.hex_addr, &mut buf))
                     .unwrap_or(0);
 
                 // Fixed address bar; the body below scrolls independently. It
@@ -240,27 +240,28 @@ impl GameGeneApp {
                 ui.horizontal_wrapped(|ui| {
                     ui.label("0x");
                     ui.add(
-                        control_edit(&mut self.hex_addr_input, 130.0).hint_text(tr.mem_addr_hint),
+                        control_edit(&mut self.hex.hex_addr_input, 130.0)
+                            .hint_text(tr.mem_addr_hint),
                     );
                     if ui.button(tr.mem_goto).clicked() {
-                        let s = self.hex_addr_input.trim().trim_start_matches("0x");
+                        let s = self.hex.hex_addr_input.trim().trim_start_matches("0x");
                         if let Ok(a) = u64::from_str_radix(s, 16) {
                             // Same navigation as a result double-click: move
                             // the window AND re-select, so the inspector
                             // follows the jump instead of lingering on the
                             // old (now off-window) address.
                             let focus = focus_on(a);
-                            self.hex_addr = focus.window;
-                            self.hex_sel = Some(focus.selected);
+                            self.hex.hex_addr = focus.window;
+                            self.hex.hex_sel = Some(focus.selected);
                         }
                     }
                     if ui.button("- 256").clicked() {
-                        self.hex_addr = self.hex_addr.saturating_sub(256);
+                        self.hex.hex_addr = self.hex.hex_addr.saturating_sub(256);
                     }
                     if ui.button("+ 256").clicked() {
-                        self.hex_addr = self.hex_addr.saturating_add(256);
+                        self.hex.hex_addr = self.hex.hex_addr.saturating_add(256);
                     }
-                    ui.add_enabled_ui(self.hex_undo.is_some(), |ui| {
+                    ui.add_enabled_ui(self.hex.hex_undo.is_some(), |ui| {
                         if ui
                             .button(tr.mem_undo)
                             .on_hover_text(tr.mem_undo_hint)
@@ -282,14 +283,14 @@ impl GameGeneApp {
                     .enable_scrolling(!over_grid)
                     .show(ui, |ui| {
                         ui.add_space(4.0);
-                        if let Some(sel) = self.hex_sel {
+                        if let Some(sel) = self.hex.hex_sel {
                             ui.monospace(format!("@ {sel:#014X}"));
-                            if let Some(off) = selected_offset(self.hex_addr, sel, got) {
+                            if let Some(off) = selected_offset(self.hex.hex_addr, sel, got) {
                                 // Show the raw bytes plus the common types (Int32,
                                 // Float); "more" expands to every type. Long values
                                 // (f64) truncate with the full value on hover, so
                                 // they never blow out the panel width.
-                                let more = self.hex_more;
+                                let more = self.hex.hex_more;
                                 let region = &buf[off..got];
                                 egui::Grid::new("hex_interp")
                                     .num_columns(2)
@@ -337,23 +338,23 @@ impl GameGeneApp {
                                     });
                                 let label = if more { tr.mem_less } else { tr.mem_more };
                                 if ui.button(label).clicked() {
-                                    self.hex_more = !more;
+                                    self.hex.hex_more = !more;
                                 }
                             }
                             ui.horizontal(|ui| {
                                 egui::ComboBox::from_id_source("hexwt")
-                                    .selected_text(self.hex_write_type.label())
+                                    .selected_text(self.hex.hex_write_type.label())
                                     .show_ui(ui, |ui| {
                                         for t in ValueType::ALL {
                                             ui.selectable_value(
-                                                &mut self.hex_write_type,
+                                                &mut self.hex.hex_write_type,
                                                 t,
                                                 t.label(),
                                             );
                                         }
                                     });
                                 ui.add(
-                                    control_edit(&mut self.hex_write_text, 110.0)
+                                    control_edit(&mut self.hex.hex_write_text, 110.0)
                                         .hint_text(tr.set_hint),
                                 );
                                 if ui.button(tr.mem_write).clicked() {
@@ -378,18 +379,18 @@ impl GameGeneApp {
                             .spacing([3.0, 2.0])
                             .show(ui, |ui| {
                                 for row in 0..16usize {
-                                    let row_addr = self.hex_addr + (row * 16) as u64;
+                                    let row_addr = self.hex.hex_addr + (row * 16) as u64;
                                     ui.monospace(format!("{row_addr:012X}"));
                                     for col in 0..16usize {
                                         let i = row * 16 + col;
-                                        let addr = self.hex_addr + i as u64;
+                                        let addr = self.hex.hex_addr + i as u64;
                                         if i < got {
-                                            let selected = self.hex_sel == Some(addr);
+                                            let selected = self.hex.hex_sel == Some(addr);
                                             // A half-typed byte shows its first
                                             // digit and a placeholder, so it is
                                             // obvious the cell is mid-edit and
                                             // nothing has been written yet.
-                                            let text = match self.hex_nibble {
+                                            let text = match self.hex.hex_nibble {
                                                 Some(high) if selected => {
                                                     format!("{high:X}_")
                                                 }
@@ -427,7 +428,7 @@ impl GameGeneApp {
         // Remember where the grid landed, for next frame's wheel routing. A
         // closed or scrolled-away grid clears it, so the wheel goes back to
         // scrolling the panel.
-        self.hex_grid_rect = grid_rect;
+        self.hex.hex_grid_rect = grid_rect;
         if undo {
             self.undo_byte();
         }
@@ -443,11 +444,11 @@ impl GameGeneApp {
         if let Some(a) = new_sel {
             // Clicking elsewhere abandons a half-typed byte, same as arrowing
             // away from it.
-            self.hex_nibble = None;
-            self.hex_sel = Some(a);
+            self.hex.hex_nibble = None;
+            self.hex.hex_sel = Some(a);
         }
         if let Some(addr) = add_addr {
-            self.add_to_table(addr, self.value_type);
+            self.add_to_table(addr, self.scan.value_type);
         }
         if let Some(addr) = dissect_from {
             self.show_struct = true;
@@ -455,11 +456,11 @@ impl GameGeneApp {
             self.struct_base_input = format!("{addr:X}");
             self.struct_detect();
         }
-        self.show_hex = open;
+        self.hex.show_hex = open;
     }
 
     fn hex_write_at(&mut self, addr: u64) {
-        let value = match ScanValue::parse(self.hex_write_type, &self.hex_write_text) {
+        let value = match ScanValue::parse(self.hex.hex_write_type, &self.hex.hex_write_text) {
             Ok(v) => v,
             Err(e) => {
                 self.status = e.to_string();

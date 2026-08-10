@@ -11,16 +11,15 @@ use eframe::egui::{self};
 
 const SERIF: &[u8] = include_bytes!("../assets/serif.ttf");
 
-/// Mirror of `theme::CONTROL_HEIGHT` (theme is private to the binary).
-const CONTROL_HEIGHT: f32 = 28.0;
+/// The real constant, not a copy. `gamegene-app` is a library as of 0.22.0, so
+/// a probe that used to restate the app's numbers can read them — a mirrored
+/// value silently stops matching the moment the app changes.
+use gamegene_app::theme::{self, CONTROL_HEIGHT};
 
-/// Replicate the control sizing from `theme::apply`, which the centreline
-/// guarantees depend on.
+/// Install the app's own control sizing, so these measurements are taken under
+/// the spacing the app actually ships.
 fn install_control_spacing(ctx: &egui::Context) {
-    ctx.style_mut(|s| {
-        s.spacing.interact_size.y = CONTROL_HEIGHT;
-        s.spacing.button_padding = egui::vec2(12.0, 6.0);
-    });
+    theme::apply(ctx, theme::Skin::Apple, false);
 }
 
 /// Everything one simulated frame reports back.
