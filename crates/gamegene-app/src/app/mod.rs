@@ -742,6 +742,137 @@ mod tests {
         );
     }
 
+    /// Feed typed characters, the way a keyboard would.
+    fn typed(text: &str) -> egui::RawInput {
+        egui::RawInput {
+            events: vec![egui::Event::Text(text.to_owned())],
+            ..Default::default()
+        }
+    }
+
+    /// Feed a single key press.
+    fn pressed(key: egui::Key) -> egui::RawInput {
+        egui::RawInput {
+            events: vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+            ..Default::default()
+        }
+    }
+
+    /// The memory viewer, open on a mock process, with `BASE` selected.
+    fn app_with_viewer(ctx: &egui::Context) -> (GameGeneApp, Arc<MockMemory>) {
+        let mem = Arc::new(MockMemory::new(BASE, 4096));
+        let mut app = GameGeneApp::with_context(ctx);
+        app.source = Some(mem.clone());
+        app.hex.show_hex = true;
+        app.hex.hex_addr = BASE;
+        app.hex.hex_sel = Some(BASE);
+        (app, mem)
+    }
+
+    fn byte_at(mem: &MockMemory, addr: u64) -> u8 {
+        let mut b = [0u8; 1];
+        mem.read(addr, &mut b).unwrap();
+        b[0]
+    }
+
+    /// A byte is written only once both digits are in — a half-typed edit must
+    /// never reach the game.
+    #[test]
+    fn one_hex_digit_writes_nothing() {
+        let ctx = egui::Context::default();
+        let (mut app, mem) = app_with_viewer(&ctx);
+
+        let _ = ctx.run(typed("4"), |ctx| app.hex_window(ctx));
+
+        assert_eq!(
+            app.hex.hex_nibble,
+            Some(4),
+            "the digit is held, not written"
+        );
+        assert_eq!(byte_at(&mem, BASE), 0, "memory is untouched");
+        assert_eq!(app.hex.hex_sel, Some(BASE), "the cursor has not moved");
+    }
+
+    /// Two digits write the byte and step to the next one, so a run can be
+    /// typed without the mouse.
+    #[test]
+    fn two_hex_digits_write_the_byte_and_advance() {
+        let ctx = egui::Context::default();
+        let (mut app, mem) = app_with_viewer(&ctx);
+
+        let _ = ctx.run(typed("4"), |ctx| app.hex_window(ctx));
+        let _ = ctx.run(typed("a"), |ctx| app.hex_window(ctx));
+
+        assert_eq!(byte_at(&mem, BASE), 0x4A);
+        assert_eq!(app.hex.hex_nibble, None);
+        assert_eq!(app.hex.hex_sel, Some(BASE + 1));
+    }
+
+    /// Both digits arriving in one frame must both land — typing fast is not a
+    /// reason to drop input.
+    #[test]
+    fn a_whole_byte_typed_in_one_frame_lands() {
+        let ctx = egui::Context::default();
+        let (mut app, mem) = app_with_viewer(&ctx);
+
+        let _ = ctx.run(typed("ff"), |ctx| app.hex_window(ctx));
+
+        assert_eq!(byte_at(&mem, BASE), 0xFF);
+        assert_eq!(app.hex.hex_sel, Some(BASE + 1));
+    }
+
+    #[test]
+    fn escape_abandons_a_half_typed_byte() {
+        let ctx = egui::Context::default();
+        let (mut app, mem) = app_with_viewer(&ctx);
+
+        let _ = ctx.run(typed("4"), |ctx| app.hex_window(ctx));
+        let _ = ctx.run(pressed(egui::Key::Escape), |ctx| app.hex_window(ctx));
+        // The digit that would have completed the byte now starts a new one.
+        let _ = ctx.run(typed("a"), |ctx| app.hex_window(ctx));
+
+        assert_eq!(byte_at(&mem, BASE), 0, "nothing was written");
+        assert_eq!(app.hex.hex_nibble, Some(0xA));
+    }
+
+    /// Moving away must abandon the pending nibble rather than complete a byte
+    /// somewhere the user is no longer looking.
+    #[test]
+    fn arrowing_away_abandons_a_half_typed_byte() {
+        let ctx = egui::Context::default();
+        let (mut app, mem) = app_with_viewer(&ctx);
+
+        let _ = ctx.run(typed("4"), |ctx| app.hex_window(ctx));
+        let _ = ctx.run(pressed(egui::Key::ArrowRight), |ctx| app.hex_window(ctx));
+        let _ = ctx.run(typed("a"), |ctx| app.hex_window(ctx));
+
+        assert_eq!(app.hex.hex_nibble, Some(0xA));
+        assert_eq!(byte_at(&mem, BASE), 0);
+        assert_eq!(byte_at(&mem, BASE + 1), 0);
+    }
+
+    /// Undo puts back exactly what was overwritten — the reason it exists is
+    /// that a mistyped byte in a live game is otherwise unrecoverable.
+    #[test]
+    fn undo_restores_the_overwritten_byte() {
+        let ctx = egui::Context::default();
+        let (mut app, mem) = app_with_viewer(&ctx);
+        mem.poke(BASE, &[0x11]);
+
+        let _ = ctx.run(typed("ff"), |ctx| app.hex_window(ctx));
+        assert_eq!(byte_at(&mem, BASE), 0xFF);
+
+        app.undo_byte();
+        assert_eq!(byte_at(&mem, BASE), 0x11);
+        assert!(app.hex.hex_undo.is_none(), "undo is single-level");
+    }
+
     /// With nothing scanned the first-scan modes are what is on offer, so a
     /// relative mode left over from a previous hunt has to give way.
     #[test]

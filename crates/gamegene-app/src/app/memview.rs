@@ -151,7 +151,7 @@ impl GameGeneApp {
     }
 
     /// Put back the byte the last in-grid edit overwrote.
-    fn undo_byte(&mut self) {
+    pub(super) fn undo_byte(&mut self) {
         let Some((addr, byte)) = self.hex.hex_undo.take() else {
             return;
         };

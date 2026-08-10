@@ -28,6 +28,13 @@ breaking changes).
   shipped has been a state-machine bug, and there are now three tests driving
   the real scan panel through a real `egui::Context` — including the 0.18.0 one
   where a chosen narrowing mode snapped back to `Exact`.
+- **The hex editor's state machine is under test.** Six tests drive the real
+  memory viewer through an `egui::Context` with synthetic key events: one digit
+  writes nothing, two write the byte and advance, both digits in one frame both
+  land, Esc and arrowing away each abandon a half-typed byte, and undo restores
+  exactly what was overwritten. Hand-written UI state is where this crate's
+  shipped defects have come from, and it is now the newest code that is checked
+  rather than the newest code that is not.
 - **Panel state is owned by the panel.** `GameGeneApp` had grown to 77 loose
   fields; the scan, find and memory-viewer state now live in `ScanPanel`,
   `FindPanel` and `HexView` (51 fields left at the top level). This is the
