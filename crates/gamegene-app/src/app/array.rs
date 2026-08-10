@@ -6,10 +6,10 @@ use super::*;
 impl GameGeneApp {
     /// Parse the array base-address input (hex) into `struct_base`.
     fn struct_parse_base(&mut self) -> bool {
-        let s = self.struct_base_input.trim().trim_start_matches("0x");
+        let s = self.dissect.base_input.trim().trim_start_matches("0x");
         match u64::from_str_radix(s, 16) {
             Ok(a) => {
-                self.struct_base = a;
+                self.dissect.base = a;
                 true
             }
             Err(_) => {
@@ -28,15 +28,15 @@ impl GameGeneApp {
             self.status = "Attach to a process first.".into();
             return;
         };
-        match dissect(src, self.struct_base, StrideOptions::default()) {
+        match dissect(src, self.dissect.base, StrideOptions::default()) {
             Some(d) => {
-                self.struct_stride = d.stride;
-                self.struct_stride_input = d.stride.to_string();
-                self.struct_fields = d.fields;
+                self.dissect.stride = d.stride;
+                self.dissect.stride_input = d.stride.to_string();
+                self.dissect.fields = d.fields;
                 self.status = format!(
                     "Detected a {}-byte record with {} fields",
-                    self.struct_stride,
-                    self.struct_fields.len()
+                    self.dissect.stride,
+                    self.dissect.fields.len()
                 );
             }
             None => {
@@ -50,7 +50,7 @@ impl GameGeneApp {
         if !self.struct_parse_base() {
             return;
         }
-        let Ok(stride) = self.struct_stride_input.trim().parse::<usize>() else {
+        let Ok(stride) = self.dissect.stride_input.trim().parse::<usize>() else {
             self.status = "Stride must be a whole number of bytes.".into();
             return;
         };
@@ -64,47 +64,47 @@ impl GameGeneApp {
         };
         let opts = StrideOptions::default();
         let mut buf = vec![0u8; opts.window];
-        let got = src.read(self.struct_base, &mut buf).unwrap_or(0);
+        let got = src.read(self.dissect.base, &mut buf).unwrap_or(0);
         buf.truncate(got);
         let records = (buf.len() / stride).max(1);
-        self.struct_stride = stride;
-        self.struct_fields = infer_fields(&buf, stride, records);
+        self.dissect.stride = stride;
+        self.dissect.fields = infer_fields(&buf, stride, records);
         self.status = format!(
             "Using a {stride}-byte record with {} fields",
-            self.struct_fields.len()
+            self.dissect.fields.len()
         );
     }
 
     /// Build the list of writes for the current fill settings, for preview.
     fn fill_preview(&mut self) {
-        if self.struct_fields.is_empty() || self.struct_stride < 4 {
+        if self.dissect.fields.is_empty() || self.dissect.stride < 4 {
             self.status = "Detect an array first.".into();
             return;
         }
-        let idx = self.fill_field.min(self.struct_fields.len() - 1);
-        let field = self.struct_fields[idx];
-        let count = if self.fill_count == 0 {
-            self.struct_rows
+        let idx = self.dissect.fill_field.min(self.dissect.fields.len() - 1);
+        let field = self.dissect.fields[idx];
+        let count = if self.dissect.fill_count == 0 {
+            self.dissect.rows
         } else {
-            self.fill_count
+            self.dissect.fill_count
         };
 
-        let plan = if self.fill_increment {
+        let plan = if self.dissect.fill_increment {
             if matches!(field.ty, ValueType::F32 | ValueType::F64) {
                 self.status = "Increment is for integer fields only.".into();
                 return;
             }
-            let Ok(start) = self.fill_value.trim().parse::<i64>() else {
+            let Ok(start) = self.dissect.fill_value.trim().parse::<i64>() else {
                 self.status = "Start must be a whole number.".into();
                 return;
             };
-            let Ok(step) = self.fill_step.trim().parse::<i64>() else {
+            let Ok(step) = self.dissect.fill_step.trim().parse::<i64>() else {
                 self.status = "Step must be a whole number.".into();
                 return;
             };
             plan_increment(
-                self.struct_base,
-                self.struct_stride,
+                self.dissect.base,
+                self.dissect.stride,
                 field.offset,
                 field.ty,
                 start,
@@ -112,7 +112,7 @@ impl GameGeneApp {
                 count,
             )
         } else {
-            let value = match ScanValue::parse(field.ty, self.fill_value.trim()) {
+            let value = match ScanValue::parse(field.ty, self.dissect.fill_value.trim()) {
                 Ok(v) => v,
                 Err(e) => {
                     self.status = e.to_string();
@@ -120,8 +120,8 @@ impl GameGeneApp {
                 }
             };
             plan_fixed(
-                self.struct_base,
-                self.struct_stride,
+                self.dissect.base,
+                self.dissect.stride,
                 field.offset,
                 &value,
                 count,
@@ -129,19 +129,19 @@ impl GameGeneApp {
         };
 
         self.status = format!("Preview: {} write(s). Review, then Apply.", plan.len());
-        self.fill_plan = plan;
+        self.dissect.fill_plan = plan;
     }
 
     /// Apply the previewed writes, backing up the original bytes for undo.
     fn fill_apply(&mut self) {
-        let plan = std::mem::take(&mut self.fill_plan);
+        let plan = std::mem::take(&mut self.dissect.fill_plan);
         if plan.is_empty() {
             self.status = "Preview a fill first.".into();
             return;
         }
         let Some(src) = self.source.as_deref() else {
             self.status = "Attach to a process first.".into();
-            self.fill_plan = plan;
+            self.dissect.fill_plan = plan;
             return;
         };
         let mut backup = Vec::with_capacity(plan.len());
@@ -155,20 +155,20 @@ impl GameGeneApp {
                 written += 1;
             }
         }
-        self.fill_backup = backup;
+        self.dissect.fill_backup = backup;
         self.status = format!("Wrote {written} value(s) — Undo available");
     }
 
     /// Restore the bytes backed up by the last [`fill_apply`].
     fn fill_undo(&mut self) {
-        let backup = std::mem::take(&mut self.fill_backup);
+        let backup = std::mem::take(&mut self.dissect.fill_backup);
         if backup.is_empty() {
             self.status = "Nothing to undo.".into();
             return;
         }
         let Some(src) = self.source.as_deref() else {
             self.status = "Attach to a process first.".into();
-            self.fill_backup = backup;
+            self.dissect.fill_backup = backup;
             return;
         };
         let mut reverted = 0usize;
@@ -181,11 +181,11 @@ impl GameGeneApp {
     }
 
     pub(super) fn struct_window(&mut self, ctx: &egui::Context) {
-        if !self.show_struct {
+        if !self.dissect.show {
             return;
         }
         let tr = self.tr();
-        let mut open = self.show_struct;
+        let mut open = self.dissect.show;
         let mut detect = false;
         let mut apply = false;
         let mut add: Option<(u64, ValueType)> = None;
@@ -212,7 +212,7 @@ impl GameGeneApp {
                 ui.horizontal_wrapped(|ui| {
                     bar_label(ui, "0x");
                     ui.add(
-                        control_edit(&mut self.struct_base_input, 120.0)
+                        control_edit(&mut self.dissect.base_input, 120.0)
                             .hint_text(tr.mem_addr_hint),
                     );
                     if ui.button(tr.arr_detect).clicked() {
@@ -220,12 +220,12 @@ impl GameGeneApp {
                     }
                     ui.separator();
                     bar_label(ui, tr.arr_stride);
-                    ui.add(control_edit(&mut self.struct_stride_input, 56.0));
+                    ui.add(control_edit(&mut self.dissect.stride_input, 56.0));
                     if ui.button(tr.arr_apply).clicked() {
                         apply = true;
                     }
                     bar_label(ui, tr.arr_rows);
-                    ui.add(egui::DragValue::new(&mut self.struct_rows).range(1..=128))
+                    ui.add(egui::DragValue::new(&mut self.dissect.rows).range(1..=128))
                         .on_hover_text(tr.arr_rows_hint);
                 });
                 ui.label(RichText::new(tr.arr_hint).weak());
@@ -233,12 +233,12 @@ impl GameGeneApp {
 
                 // No nested panels: the window stays a fixed viewport and the
                 // body scrolls, so nothing spills past the frame.
-                if self.struct_fields.is_empty() || self.struct_stride < 4 {
+                if self.dissect.fields.is_empty() || self.dissect.stride < 4 {
                     ui.label(RichText::new(tr.arr_none).weak());
                     return;
                 }
                 let src = self.source.as_deref();
-                let stride = self.struct_stride as u64;
+                let stride = self.dissect.stride as u64;
                 // Fill controls and the array grid share one scroll area, so
                 // the window resizes cleanly and nothing spills outside it.
                 egui::ScrollArea::both()
@@ -248,8 +248,9 @@ impl GameGeneApp {
                         egui::CollapsingHeader::new(tr.fill_title).show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(tr.fill_field);
-                                let cur = self.fill_field.min(self.struct_fields.len() - 1);
-                                let cur_f = self.struct_fields[cur];
+                                let cur =
+                                    self.dissect.fill_field.min(self.dissect.fields.len() - 1);
+                                let cur_f = self.dissect.fields[cur];
                                 egui::ComboBox::from_id_source("fill_field")
                                     .selected_text(format!(
                                         "+{:X} {}",
@@ -257,28 +258,32 @@ impl GameGeneApp {
                                         cur_f.ty.label()
                                     ))
                                     .show_ui(ui, |ui| {
-                                        for i in 0..self.struct_fields.len() {
-                                            let f = self.struct_fields[i];
+                                        for i in 0..self.dissect.fields.len() {
+                                            let f = self.dissect.fields[i];
                                             let lbl = format!("+{:X} {}", f.offset, f.ty.label());
-                                            ui.selectable_value(&mut self.fill_field, i, lbl);
+                                            ui.selectable_value(
+                                                &mut self.dissect.fill_field,
+                                                i,
+                                                lbl,
+                                            );
                                         }
                                     });
-                                ui.checkbox(&mut self.fill_increment, tr.fill_increment);
+                                ui.checkbox(&mut self.dissect.fill_increment, tr.fill_increment);
                             });
                             ui.horizontal(|ui| {
-                                ui.label(if self.fill_increment {
+                                ui.label(if self.dissect.fill_increment {
                                     tr.fill_start
                                 } else {
                                     tr.fill_value
                                 });
-                                ui.add(control_edit(&mut self.fill_value, 90.0));
-                                if self.fill_increment {
+                                ui.add(control_edit(&mut self.dissect.fill_value, 90.0));
+                                if self.dissect.fill_increment {
                                     ui.label(tr.fill_step);
-                                    ui.add(control_edit(&mut self.fill_step, 50.0));
+                                    ui.add(control_edit(&mut self.dissect.fill_step, 50.0));
                                 }
                                 ui.label(tr.fill_count);
                                 ui.add(
-                                    egui::DragValue::new(&mut self.fill_count)
+                                    egui::DragValue::new(&mut self.dissect.fill_count)
                                         .range(0..=gamegene_core::fill::MAX_FILL),
                                 );
                             });
@@ -289,7 +294,7 @@ impl GameGeneApp {
                                 }
                                 if ui
                                     .add_enabled(
-                                        !self.fill_plan.is_empty(),
+                                        !self.dissect.fill_plan.is_empty(),
                                         egui::Button::new(tr.fill_apply_btn),
                                     )
                                     .clicked()
@@ -298,7 +303,7 @@ impl GameGeneApp {
                                 }
                                 if ui
                                     .add_enabled(
-                                        !self.fill_backup.is_empty(),
+                                        !self.dissect.fill_backup.is_empty(),
                                         egui::Button::new(tr.fill_undo_btn),
                                     )
                                     .clicked()
@@ -306,11 +311,11 @@ impl GameGeneApp {
                                     want_undo_fill = true;
                                 }
                             });
-                            if !self.fill_plan.is_empty() {
+                            if !self.dissect.fill_plan.is_empty() {
                                 ui.label(
                                     RichText::new(format!(
                                         "{} {}",
-                                        self.fill_plan.len(),
+                                        self.dissect.fill_plan.len(),
                                         tr.fill_writes
                                     ))
                                     .weak(),
@@ -319,7 +324,8 @@ impl GameGeneApp {
                                     .id_source("fill_preview")
                                     .max_height(90.0)
                                     .show(ui, |ui| {
-                                        for (addr, bytes) in self.fill_plan.iter().take(64) {
+                                        for (addr, bytes) in self.dissect.fill_plan.iter().take(64)
+                                        {
                                             let hex: String =
                                                 bytes.iter().map(|b| format!("{b:02X} ")).collect();
                                             ui.monospace(format!(
@@ -334,7 +340,7 @@ impl GameGeneApp {
                         // base centred, so context before it is visible too. The
                         // base row is highlighted; header is grid row 0, so the
                         // base sits at grid row 1 + rows.
-                        let back = self.struct_rows;
+                        let back = self.dissect.rows;
                         let anchor_row = 1 + back;
                         let highlight = ui.visuals().selection.bg_fill;
                         let faint = ui.visuals().faint_bg_color;
@@ -351,7 +357,7 @@ impl GameGeneApp {
                             })
                             .show(ui, |ui| {
                                 ui.strong(tr.arr_addr);
-                                for f in &self.struct_fields {
+                                for f in &self.dissect.fields {
                                     ui.strong(format!("+{:X} {}", f.offset, f.ty.label()));
                                 }
                                 ui.end_row();
@@ -359,15 +365,15 @@ impl GameGeneApp {
                                 let h = ui.spacing().interact_size.y;
                                 for r in -(back as i64)..=(back as i64) {
                                     let row_addr = if r >= 0 {
-                                        self.struct_base.checked_add(r as u64 * stride)
+                                        self.dissect.base.checked_add(r as u64 * stride)
                                     } else {
-                                        self.struct_base.checked_sub((-r) as u64 * stride)
+                                        self.dissect.base.checked_sub((-r) as u64 * stride)
                                     };
                                     let Some(row_addr) = row_addr else {
                                         // Base is near the bottom of the address
                                         // space; keep the grid rectangular.
                                         ui.monospace("—");
-                                        for _ in &self.struct_fields {
+                                        for _ in &self.dissect.fields {
                                             ui.label("");
                                         }
                                         ui.end_row();
@@ -382,7 +388,7 @@ impl GameGeneApp {
                                     } else {
                                         ui.monospace(addr_text);
                                     }
-                                    for f in &self.struct_fields {
+                                    for f in &self.dissect.fields {
                                         let addr = row_addr + f.offset as u64;
                                         let full = src
                                             .and_then(|s| read_value(s, addr, f.ty))
@@ -417,8 +423,8 @@ impl GameGeneApp {
         if let Some((addr, ty)) = add {
             // Don't add straight to the table — a cell click is easy to trigger
             // by accident. Open a confirmation with an editable label instead.
-            self.pending_add = Some((addr, ty));
-            self.pending_add_label = format!("Value {}", self.entry_counter + 1);
+            self.cheats.pending_add = Some((addr, ty));
+            self.cheats.pending_label = format!("Value {}", self.cheats.counter + 1);
         }
         if want_preview {
             self.fill_preview();
@@ -429,6 +435,6 @@ impl GameGeneApp {
         if want_undo_fill {
             self.fill_undo();
         }
-        self.show_struct = open;
+        self.dissect.show = open;
     }
 }

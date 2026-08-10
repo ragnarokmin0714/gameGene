@@ -36,14 +36,15 @@ impl GameGeneApp {
     fn run_action(&mut self, action: Action) {
         match action {
             Action::DetectGame => {
-                if let Some(fg) = self.last_foreground.clone() {
-                    self.selected_pid = Some(fg.pid);
+                if let Some(fg) = self.attach.last_foreground.clone() {
+                    self.attach.selected_pid = Some(fg.pid);
                     self.attach_to(fg.pid, fg.name);
                 }
             }
             Action::Attach => {
-                if let Some(pid) = self.selected_pid {
+                if let Some(pid) = self.attach.selected_pid {
                     let name = self
+                        .attach
                         .processes
                         .iter()
                         .find(|p| p.pid == pid)
@@ -54,7 +55,7 @@ impl GameGeneApp {
             }
             Action::Save => self.save_table(),
             Action::Load => self.load_table(),
-            Action::ToggleMemory => self.hex.show_hex = !self.hex.show_hex,
+            Action::ToggleMemory => self.hex.show = !self.hex.show,
             Action::FirstScan => {
                 if self.scan.session.is_none() {
                     self.do_first_scan();
@@ -146,8 +147,8 @@ impl GameGeneApp {
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.toggle_value(&mut self.show_settings, tr.settings);
-                    ui.toggle_value(&mut self.show_struct, tr.arr_view);
-                    ui.toggle_value(&mut self.hex.show_hex, tr.mem_view);
+                    ui.toggle_value(&mut self.dissect.show, tr.arr_view);
+                    ui.toggle_value(&mut self.hex.show, tr.mem_view);
                     egui::ComboBox::from_id_source("lang")
                         .selected_text(match self.lang {
                             Lang::En => "English",
@@ -193,7 +194,7 @@ impl GameGeneApp {
                     if self.source.is_some() {
                         ui.colored_label(
                             egui::Color32::from_rgb(52, 199, 89),
-                            format!("• {}", self.attached_name),
+                            format!("• {}", self.attach.name),
                         );
                     } else {
                         ui.label(RichText::new(tr.not_attached).weak());

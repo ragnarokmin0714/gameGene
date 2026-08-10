@@ -4,8 +4,8 @@ use super::*;
 
 impl GameGeneApp {
     pub(super) fn add_to_table(&mut self, address: u64, value_type: ValueType) {
-        self.entry_counter += 1;
-        let label = format!("Value {}", self.entry_counter);
+        self.cheats.counter += 1;
+        let label = format!("Value {}", self.cheats.counter);
         self.add_to_table_labeled(address, value_type, label);
     }
 
@@ -21,12 +21,12 @@ impl GameGeneApp {
             .as_deref()
             .and_then(|s| read_value(s, address, value_type));
         let label = if label.trim().is_empty() {
-            self.entry_counter += 1;
-            format!("Value {}", self.entry_counter)
+            self.cheats.counter += 1;
+            format!("Value {}", self.cheats.counter)
         } else {
             label
         };
-        self.table.add(TableEntry {
+        self.cheats.table.add(TableEntry {
             id: 0,
             label,
             value_type,
@@ -41,7 +41,7 @@ impl GameGeneApp {
     /// The array cell-add confirmation. Shown when a cell was clicked; lets the
     /// user name the entry (or cancel) before it lands in the table.
     pub(super) fn confirm_add_window(&mut self, ctx: &egui::Context) {
-        let Some((addr, ty)) = self.pending_add else {
+        let Some((addr, ty)) = self.cheats.pending_add else {
             return;
         };
         let tr = self.tr();
@@ -65,7 +65,7 @@ impl GameGeneApp {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     bar_label(ui, tr.add_confirm_label);
-                    let resp = ui.add(control_edit(&mut self.pending_add_label, 180.0));
+                    let resp = ui.add(control_edit(&mut self.cheats.pending_label, 180.0));
                     // Enter in the name field confirms.
                     if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         do_add = true;
@@ -83,21 +83,21 @@ impl GameGeneApp {
             });
 
         if do_add {
-            let label = self.pending_add_label.clone();
+            let label = self.cheats.pending_label.clone();
             self.add_to_table_labeled(addr, ty, label);
-            self.pending_add = None;
+            self.cheats.pending_add = None;
         } else if cancel || !open {
-            self.pending_add = None;
+            self.cheats.pending_add = None;
         }
     }
 
     /// Confirmation for clearing the whole cheat table.
     pub(super) fn confirm_clear_window(&mut self, ctx: &egui::Context) {
-        if !self.confirm_clear {
+        if !self.cheats.confirm_clear {
             return;
         }
         let tr = self.tr();
-        let count = self.table.entries.len();
+        let count = self.cheats.table.entries.len();
         let mut open = true;
         let mut do_clear = false;
         egui::Window::new(tr.clear_all)
@@ -113,17 +113,17 @@ impl GameGeneApp {
                         do_clear = true;
                     }
                     if ui.button(tr.cancel_scan).clicked() {
-                        self.confirm_clear = false;
+                        self.cheats.confirm_clear = false;
                     }
                 });
             });
 
         if do_clear {
-            self.table.clear();
-            self.confirm_clear = false;
+            self.cheats.table.clear();
+            self.cheats.confirm_clear = false;
             self.status = format!("Cleared {count} table entr(y/ies)");
         } else if !open {
-            self.confirm_clear = false;
+            self.cheats.confirm_clear = false;
         }
     }
 
@@ -145,13 +145,13 @@ impl GameGeneApp {
                     // Wiping a table full of hard-won addresses is not undoable,
                     // so it asks first — and only offers itself when there is
                     // something to clear.
-                    ui.add_enabled_ui(!self.table.entries.is_empty(), |ui| {
+                    ui.add_enabled_ui(!self.cheats.table.entries.is_empty(), |ui| {
                         if ui
                             .small_button(tr.clear_all)
                             .on_hover_text(tr.clear_all_hint)
                             .clicked()
                         {
-                            self.confirm_clear = true;
+                            self.cheats.confirm_clear = true;
                         }
                     });
                 });
@@ -165,7 +165,7 @@ impl GameGeneApp {
                 let mut goto_addr = None;
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for entry in &mut self.table.entries {
+                    for entry in &mut self.cheats.table.entries {
                         ui.group(|ui| {
                             ui.horizontal(|ui| {
                                 ui.add(
@@ -262,17 +262,17 @@ impl GameGeneApp {
                 });
 
                 if let Some(a) = goto_addr {
-                    self.hex.show_hex = true;
-                    self.hex.hex_addr = a & !0xF;
-                    self.hex.hex_sel = Some(a);
-                    self.hex.hex_addr_input = format!("{a:X}");
+                    self.hex.show = true;
+                    self.hex.addr = a & !0xF;
+                    self.hex.sel = Some(a);
+                    self.hex.addr_input = format!("{a:X}");
                 }
                 if let Some(id) = remove_id {
-                    self.table.remove(id);
+                    self.cheats.table.remove(id);
                 }
                 if let Some(id) = apply_id {
                     if let (Some(src), Some(entry)) =
-                        (self.source.as_deref(), self.table.get_mut(id))
+                        (self.source.as_deref(), self.cheats.table.get_mut(id))
                     {
                         match entry.apply_desired(src) {
                             Ok(()) => self.status = format!("Applied {}", entry.label),
@@ -299,7 +299,7 @@ impl GameGeneApp {
             self.status = "Attach to a process first.".into();
             return;
         };
-        let Some(entry) = self.table.get_mut(id) else {
+        let Some(entry) = self.cheats.table.get_mut(id) else {
             return;
         };
         let Some(addr) = entry.locator.resolve(src) else {
@@ -324,17 +324,17 @@ impl GameGeneApp {
             "{} candidate path(s) — narrow them across restarts{note}",
             paths.len()
         );
-        self.ptr_initial = paths.len();
-        self.ptr_paths = paths;
-        self.ptr_entry = Some(id);
-        self.ptr_target_input = format!("{addr:X}");
-        self.show_ptr = true;
+        self.ptr.initial = paths.len();
+        self.ptr.paths = paths;
+        self.ptr.entry = Some(id);
+        self.ptr.target_input = format!("{addr:X}");
+        self.ptr.show = true;
     }
 
     /// The pointer-path window: candidates for one entry, a revalidation pass
     /// to run after each restart, and adoption of a survivor as the locator.
     pub(super) fn pointer_window(&mut self, ctx: &egui::Context) {
-        if !self.show_ptr {
+        if !self.ptr.show {
             return;
         }
         let tr = self.tr();
@@ -350,12 +350,12 @@ impl GameGeneApp {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!(
                         "{} / {}",
-                        self.ptr_paths.len(),
-                        self.ptr_initial
+                        self.ptr.paths.len(),
+                        self.ptr.initial
                     )));
                     bar_label(ui, tr.ptr_target);
                     ui.label("0x");
-                    ui.add(control_edit(&mut self.ptr_target_input, 130.0));
+                    ui.add(control_edit(&mut self.ptr.target_input, 130.0));
                     if ui
                         .button(tr.ptr_revalidate)
                         .on_hover_text(tr.ptr_revalidate_hint)
@@ -374,7 +374,7 @@ impl GameGeneApp {
                             .num_columns(3)
                             .striped(true)
                             .show(ui, |ui| {
-                                for (i, path) in self.ptr_paths.iter().enumerate() {
+                                for (i, path) in self.ptr.paths.iter().enumerate() {
                                     ui.monospace(describe_locator(path));
                                     // Resolving live is the only honest column:
                                     // a path that cannot resolve right now is
@@ -400,7 +400,7 @@ impl GameGeneApp {
             self.adopt_path(i);
         }
         if !open {
-            self.show_ptr = false;
+            self.ptr.show = false;
         }
     }
 
@@ -411,7 +411,8 @@ impl GameGeneApp {
             return;
         };
         let text = self
-            .ptr_target_input
+            .ptr
+            .target_input
             .trim()
             .trim_start_matches("0x")
             .trim_start_matches("0X");
@@ -419,30 +420,30 @@ impl GameGeneApp {
             self.status = "Enter the value's current address in hex.".into();
             return;
         };
-        let before = self.ptr_paths.len();
-        self.ptr_paths = revalidate(src, &self.ptr_paths, target);
-        self.status = if self.ptr_paths.is_empty() {
+        let before = self.ptr.paths.len();
+        self.ptr.paths = revalidate(src, &self.ptr.paths, target);
+        self.status = if self.ptr.paths.is_empty() {
             // Better to say so than to leave a path that has been disproved.
             format!("No path still reaches {target:#x} — none of the {before} were stable")
         } else {
             format!(
                 "{} of {before} path(s) still reach {target:#x}",
-                self.ptr_paths.len()
+                self.ptr.paths.len()
             )
         };
     }
 
     /// Make candidate `i` the entry's locator, so it survives restarts.
     fn adopt_path(&mut self, i: usize) {
-        let Some(id) = self.ptr_entry else { return };
-        let Some(path) = self.ptr_paths.get(i).cloned() else {
+        let Some(id) = self.ptr.entry else { return };
+        let Some(path) = self.ptr.paths.get(i).cloned() else {
             return;
         };
-        if let Some(entry) = self.table.get_mut(id) {
+        if let Some(entry) = self.cheats.table.get_mut(id) {
             entry.locator = path;
             self.status = format!("Pinned {} — now survives restart", entry.label);
         }
-        self.show_ptr = false;
+        self.ptr.show = false;
     }
 
     pub(super) fn save_table(&mut self) {
@@ -450,7 +451,7 @@ impl GameGeneApp {
         // so a table lands next to the game it belongs to; fall back to
         // the app name when nothing is attached. The .ggtable extension
         // already reads as "table", so no redundant suffix is added.
-        let stem = gamegene_core::table_file_stem(&self.attached_game)
+        let stem = gamegene_core::table_file_stem(&self.attach.game)
             .unwrap_or_else(|| APP_NAME.to_owned());
         if let Some(path) = rfd::FileDialog::new()
             .add_filter(
@@ -465,8 +466,8 @@ impl GameGeneApp {
         {
             // Stamp the current app version so the file records who wrote it,
             // even if this table was loaded from an older build.
-            self.table.app_version = env!("CARGO_PKG_VERSION").to_owned();
-            match self.table.save(&path) {
+            self.cheats.table.app_version = env!("CARGO_PKG_VERSION").to_owned();
+            match self.cheats.table.save(&path) {
                 Ok(()) => self.status = format!("Saved {}", path.display()),
                 Err(e) => self.status = format!("Save failed: {e}"),
             }
@@ -483,7 +484,7 @@ impl GameGeneApp {
         {
             match CheatTable::load(&path) {
                 Ok(t) => {
-                    self.table = t;
+                    self.cheats.table = t;
                     self.status = format!("Loaded {}", path.display());
                 }
                 Err(e) => self.status = format!("Load failed: {e}"),

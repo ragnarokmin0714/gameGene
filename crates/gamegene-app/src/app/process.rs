@@ -7,15 +7,15 @@ impl GameGeneApp {
         match attach(pid) {
             Ok(src) => {
                 self.source = Some(Arc::from(src));
-                self.attached_name = format!("{name} ({pid})");
-                self.attached_game = name.clone();
+                self.attach.name = format!("{name} ({pid})");
+                self.attach.game = name.clone();
                 self.scan.session = None;
                 self.status = format!("Attached to {name} (pid {pid})");
             }
             Err(e) => {
                 self.source = None;
-                self.attached_name.clear();
-                self.attached_game.clear();
+                self.attach.name.clear();
+                self.attach.game.clear();
                 self.status = format!("Attach failed: {e} — try running as Administrator");
             }
         }
@@ -31,20 +31,23 @@ impl GameGeneApp {
                 ui.horizontal(|ui| {
                     ui.strong(tr.processes);
                     if ui.small_button(tr.refresh).clicked() {
-                        self.processes = list_processes();
+                        self.attach.processes = list_processes();
                     }
                 });
-                ui.add(egui::TextEdit::singleline(&mut self.filter).hint_text(tr.filter_hint));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.attach.filter).hint_text(tr.filter_hint),
+                );
 
                 // Attach / detach controls for the selected process.
                 ui.horizontal(|ui| {
-                    let can_attach = self.selected_pid.is_some();
+                    let can_attach = self.attach.selected_pid.is_some();
                     if ui
                         .add_enabled(can_attach, egui::Button::new(tr.attach))
                         .clicked()
                     {
-                        if let Some(pid) = self.selected_pid {
+                        if let Some(pid) = self.attach.selected_pid {
                             let name = self
+                                .attach
                                 .processes
                                 .iter()
                                 .find(|p| p.pid == pid)
@@ -55,8 +58,8 @@ impl GameGeneApp {
                     }
                     if self.source.is_some() && ui.button(tr.detach).clicked() {
                         self.source = None;
-                        self.attached_name.clear();
-                        self.attached_game.clear();
+                        self.attach.name.clear();
+                        self.attach.game.clear();
                         self.scan.session = None;
                         self.status = "Detached".into();
                     }
@@ -65,19 +68,19 @@ impl GameGeneApp {
                 // Lock onto whatever game is currently in the foreground.
                 if ui
                     .add_enabled(
-                        self.last_foreground.is_some(),
+                        self.attach.last_foreground.is_some(),
                         egui::Button::new(tr.detect_game),
                     )
                     .on_hover_text(tr.detect_hint)
                     .clicked()
                 {
-                    if let Some(fg) = self.last_foreground.clone() {
-                        self.selected_pid = Some(fg.pid);
+                    if let Some(fg) = self.attach.last_foreground.clone() {
+                        self.attach.selected_pid = Some(fg.pid);
                         self.attach_to(fg.pid, fg.name);
                     }
                 }
                 // Show what "Detect game" would grab, so the target is visible.
-                if let Some(fg) = &self.last_foreground {
+                if let Some(fg) = &self.attach.last_foreground {
                     ui.label(RichText::new(format!("→ {} ({})", fg.name, fg.pid)).weak());
                 }
 
@@ -85,7 +88,7 @@ impl GameGeneApp {
                 if self.source.is_some() {
                     ui.colored_label(
                         egui::Color32::from_rgb(52, 199, 89),
-                        format!("{}{}", tr.attached_prefix, self.attached_name),
+                        format!("{}{}", tr.attached_prefix, self.attach.name),
                     );
                 } else if self.status.starts_with("Attach failed") {
                     ui.colored_label(egui::Color32::from_rgb(255, 69, 58), tr.attach_failed);
@@ -94,16 +97,16 @@ impl GameGeneApp {
                 ui.separator();
                 ui.label(RichText::new(tr.proc_hint).weak());
 
-                let filter = self.filter.to_lowercase();
+                let filter = self.attach.filter.to_lowercase();
                 let mut new_selected = None;
                 let mut attach_now = None;
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    for p in self
-                        .processes
-                        .iter()
-                        .filter(|p| filter.is_empty() || p.name.to_lowercase().contains(&filter))
+                    for p in
+                        self.attach.processes.iter().filter(|p| {
+                            filter.is_empty() || p.name.to_lowercase().contains(&filter)
+                        })
                     {
-                        let selected = self.selected_pid == Some(p.pid);
+                        let selected = self.attach.selected_pid == Some(p.pid);
                         let resp =
                             ui.selectable_label(selected, format!("{}  ·  {}", p.name, p.pid));
                         if resp.clicked() {
@@ -115,10 +118,10 @@ impl GameGeneApp {
                     }
                 });
                 if let Some(pid) = new_selected {
-                    self.selected_pid = Some(pid);
+                    self.attach.selected_pid = Some(pid);
                 }
                 if let Some((pid, name)) = attach_now {
-                    self.selected_pid = Some(pid);
+                    self.attach.selected_pid = Some(pid);
                     self.attach_to(pid, name);
                 }
             });

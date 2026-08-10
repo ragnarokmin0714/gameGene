@@ -54,7 +54,7 @@ impl GameGeneApp {
     }
 
     pub(super) fn do_first_scan(&mut self) {
-        if self.scan.scan_job.is_some() {
+        if self.scan.job.is_some() {
             return; // a scan is already running
         }
         self.normalize_between_inputs();
@@ -79,11 +79,11 @@ impl GameGeneApp {
         // the last hunt would silently re-interpret the new results.
         self.scan.display_as = None;
         self.status = "Scanning…".into();
-        self.scan.scan_job = Some(ScanJob::first(src, self.scan.value_type, compare));
+        self.scan.job = Some(ScanJob::first(src, self.scan.value_type, compare));
     }
 
     pub(super) fn do_next_scan(&mut self) {
-        if self.scan.scan_job.is_some() {
+        if self.scan.job.is_some() {
             return;
         }
         self.normalize_between_inputs();
@@ -105,13 +105,13 @@ impl GameGeneApp {
         };
         let style = self
             .find
-            .find_results
+            .results
             .iter()
             .find(|h| h.addr == addr)
             .map_or(PreviewStyle::Text(TextEncoding::Utf8), |h| h.style);
         let bytes = read_context(src, addr, DETAIL_BYTES);
-        self.find.find_pinned_text = preview(&bytes, style, DETAIL_CHARS);
-        self.find.find_pinned = Some(addr);
+        self.find.pinned_text = preview(&bytes, style, DETAIL_CHARS);
+        self.find.pinned = Some(addr);
     }
 
     /// The type the results list renders — and the type an entry added from it
@@ -135,8 +135,8 @@ impl GameGeneApp {
         let num = |t: &str| ScanValue::parse(ty, t.trim()).ok();
         let zero = ScanValue::parse(ty, "0").ok();
         ResultFilter {
-            addr_min: hex(&self.scan.filter_addr_min),
-            addr_max: hex(&self.scan.filter_addr_max),
+            addr_min: hex(&self.scan.addr_min),
+            addr_max: hex(&self.scan.addr_max),
             as_type: self.scan.display_as,
             value: match self.scan.filter_value {
                 ValueFilter::Any => None,
@@ -144,8 +144,8 @@ impl GameGeneApp {
                 ValueFilter::Negative => zero.map(Compare::LessThan),
                 // Both bounds are needed for a range; with only one typed the
                 // filter waits rather than guessing the other end.
-                ValueFilter::Between => num(&self.scan.filter_lo)
-                    .zip(num(&self.scan.filter_hi))
+                ValueFilter::Between => num(&self.scan.lo)
+                    .zip(num(&self.scan.hi))
                     .map(|(lo, hi)| Compare::Between(lo, hi)),
             },
         }
@@ -161,14 +161,9 @@ impl GameGeneApp {
                 ui.horizontal_wrapped(|ui| {
                     bar_label(ui, tr.filter_addr);
                     ui.label("0x");
-                    ui.add(
-                        control_edit(&mut self.scan.filter_addr_min, 110.0)
-                            .hint_text(tr.filter_from),
-                    );
+                    ui.add(control_edit(&mut self.scan.addr_min, 110.0).hint_text(tr.filter_from));
                     ui.label("…0x");
-                    ui.add(
-                        control_edit(&mut self.scan.filter_addr_max, 110.0).hint_text(tr.filter_to),
-                    );
+                    ui.add(control_edit(&mut self.scan.addr_max, 110.0).hint_text(tr.filter_to));
                 });
                 ui.horizontal_wrapped(|ui| {
                     bar_label(ui, tr.filter_value);
@@ -190,19 +185,15 @@ impl GameGeneApp {
                             }
                         });
                     if self.scan.filter_value == ValueFilter::Between {
-                        ui.add(
-                            control_edit(&mut self.scan.filter_lo, 90.0).hint_text(tr.value_hint),
-                        );
+                        ui.add(control_edit(&mut self.scan.lo, 90.0).hint_text(tr.value_hint));
                         ui.label("…");
-                        ui.add(
-                            control_edit(&mut self.scan.filter_hi, 90.0).hint_text(tr.value_hint),
-                        );
+                        ui.add(control_edit(&mut self.scan.hi, 90.0).hint_text(tr.value_hint));
                     }
                     if ui.button(tr.filter_clear).clicked() {
-                        self.scan.filter_addr_min.clear();
-                        self.scan.filter_addr_max.clear();
-                        self.scan.filter_lo.clear();
-                        self.scan.filter_hi.clear();
+                        self.scan.addr_min.clear();
+                        self.scan.addr_max.clear();
+                        self.scan.lo.clear();
+                        self.scan.hi.clear();
                         self.scan.filter_value = ValueFilter::Any;
                     }
                 });
@@ -218,7 +209,7 @@ impl GameGeneApp {
         self.scan.session.is_some()
             || self
                 .scan
-                .scan_job
+                .job
                 .as_ref()
                 .is_some_and(|j| j.kind == JobKind::Next)
     }
@@ -236,7 +227,7 @@ impl GameGeneApp {
             return;
         };
         self.status = "Narrowing…".into();
-        self.scan.scan_job = Some(ScanJob::next(src, Box::new(session), compare));
+        self.scan.job = Some(ScanJob::next(src, Box::new(session), compare));
     }
 
     /// Start the drop-fluctuating-values filter: several `Unchanged` narrowing
@@ -246,7 +237,7 @@ impl GameGeneApp {
     /// so a value that happens to be equal at both survives it; sampling
     /// repeatedly is what makes the filter stick.
     pub(super) fn start_settle_filter(&mut self) {
-        if self.scan.session.is_none() || self.scan.scan_job.is_some() {
+        if self.scan.session.is_none() || self.scan.job.is_some() {
             return;
         }
         self.scan.settle_left = SETTLE_PASSES;
@@ -264,7 +255,7 @@ impl GameGeneApp {
     pub(super) fn tick_settle_filter(&mut self) {
         match settle_step(
             self.scan.settle_left,
-            self.scan.scan_job.is_some(),
+            self.scan.job.is_some(),
             self.scan.session.is_some(),
             self.scan.settle_next.is_none_or(|t| Instant::now() >= t),
         ) {
@@ -290,14 +281,14 @@ impl GameGeneApp {
     /// if the user cancelled) and clear the job. Called every frame from the
     /// update loop.
     pub(super) fn poll_scan_job(&mut self) {
-        let Some(job) = self.scan.scan_job.as_mut() else {
+        let Some(job) = self.scan.job.as_mut() else {
             return;
         };
         let cancelling = job.is_cancelling();
         let Some(done) = job.poll() else {
             return;
         };
-        self.scan.scan_job = None;
+        self.scan.job = None;
         match done {
             JobDone::First(result) => {
                 if cancelling {
@@ -356,13 +347,13 @@ impl GameGeneApp {
             self.status = "Attach to a process first.".into();
             return;
         };
-        let query = self.find.find_query.trim();
+        let query = self.find.query.trim();
         if query.is_empty() {
             return;
         }
         // Text runs both encodings and keeps whichever matched, so a game's
         // choice of string representation never has to be guessed.
-        let passes: Vec<(Pattern, &'static str, PreviewStyle)> = match self.find.find_mode {
+        let passes: Vec<(Pattern, &'static str, PreviewStyle)> = match self.find.mode {
             FindMode::Text => vec![
                 (
                     text_pattern(query, TextEncoding::Utf8),
@@ -416,15 +407,15 @@ impl GameGeneApp {
         };
         // The old pin points into the previous search's results; keeping it open
         // would show text unrelated to what is now listed.
-        self.find.find_pinned = None;
-        self.find.find_pinned_text.clear();
-        self.find.find_results = hits;
+        self.find.pinned = None;
+        self.find.pinned_text.clear();
+        self.find.results = hits;
     }
 
     /// Parse the group-scan query into typed queries (at least two), reporting
     /// problems in the status line.
     fn parse_group_values(&mut self) -> Option<Vec<GroupQuery>> {
-        let queries = match parse_group_query(self.scan.value_type, &self.group_query) {
+        let queries = match parse_group_query(self.scan.value_type, &self.group.query) {
             Ok(q) => q,
             Err(e) => {
                 self.status = e;
@@ -441,7 +432,7 @@ impl GameGeneApp {
     /// Spawn a first group scan on a background thread — find where the values
     /// all occur within `group_span` bytes of each other.
     fn do_group_scan(&mut self) {
-        if self.group_job.is_some() || self.group_scanned {
+        if self.group.job.is_some() || self.group.scanned {
             return;
         }
         let Some(values) = self.parse_group_values() else {
@@ -452,10 +443,10 @@ impl GameGeneApp {
             return;
         };
         self.status = "Scanning…".into();
-        self.group_job = Some(GroupJob::first(
+        self.group.job = Some(GroupJob::first(
             src,
             values,
-            self.group_span,
+            self.group.span,
             gamegene_core::constants::MAX_RESULTS_DISPLAY,
         ));
     }
@@ -463,7 +454,7 @@ impl GameGeneApp {
     /// Narrow the previous group-scan hits with the values as they are *now*
     /// (change them in game first, then type the new numbers and rescan).
     fn do_group_rescan(&mut self) {
-        if self.group_job.is_some() {
+        if self.group.job.is_some() {
             return;
         }
         let Some(values) = self.parse_group_values() else {
@@ -474,48 +465,48 @@ impl GameGeneApp {
             return;
         };
         self.status = "Narrowing…".into();
-        self.group_job = Some(GroupJob::next(
+        self.group.job = Some(GroupJob::next(
             src,
-            std::mem::take(&mut self.group_results),
+            std::mem::take(&mut self.group.results),
             values,
-            self.group_span,
+            self.group.span,
         ));
     }
 
     /// Reset the group scan: drop results and re-enable first scan.
     fn reset_group_scan(&mut self) {
-        self.group_results.clear();
-        self.group_scanned = false;
+        self.group.results.clear();
+        self.group.scanned = false;
         self.status = "Group scan reset".into();
     }
 
     /// Poll a running group scan; install results (or discard on cancel).
     pub(super) fn poll_group_job(&mut self) {
-        let Some(job) = self.group_job.as_mut() else {
+        let Some(job) = self.group.job.as_mut() else {
             return;
         };
         let cancelling = job.is_cancelling();
         let Some(done) = job.poll() else {
             return;
         };
-        self.group_job = None;
+        self.group.job = None;
         if cancelling {
             self.status = "Scan cancelled".into();
             // A cancelled first scan leaves nothing scanned; a cancelled rescan
             // consumed the old results, so either way there is nothing to keep.
-            self.group_scanned = !self.group_results.is_empty();
+            self.group.scanned = !self.group.results.is_empty();
             return;
         }
         match done {
             GroupDone::First(hits, truncated) => {
-                self.group_results = hits;
+                self.group.results = hits;
                 // No matches: auto-reset (stay unlocked) so First scan is
                 // immediately usable again, like the value scan.
-                self.group_scanned = !self.group_results.is_empty();
-                self.status = if self.group_results.is_empty() {
+                self.group.scanned = !self.group.results.is_empty();
+                self.status = if self.group.results.is_empty() {
                     "Group scan: 0 match(es) — reset".into()
                 } else {
-                    format!("Group scan: {} match(es)", self.group_results.len())
+                    format!("Group scan: {} match(es)", self.group.results.len())
                 };
                 // A value so common it exceeded the per-value sweep limit can
                 // hide real groups; say so rather than let the user rescan a
@@ -526,13 +517,13 @@ impl GameGeneApp {
                 }
             }
             GroupDone::Next(hits) => {
-                self.group_results = hits;
-                if self.group_results.is_empty() {
-                    self.group_scanned = false; // narrowed to nothing → reset
+                self.group.results = hits;
+                if self.group.results.is_empty() {
+                    self.group.scanned = false; // narrowed to nothing → reset
                     self.status = "Group rescan: 0 match(es) — reset".into();
                 } else {
                     self.status =
-                        format!("Group rescan: {} match(es) left", self.group_results.len());
+                        format!("Group rescan: {} match(es) left", self.group.results.len());
                 }
             }
         }
@@ -609,7 +600,7 @@ impl GameGeneApp {
 
             // While a scan runs on the worker thread, replace the buttons with a
             // progress bar and a cancel button; keep repainting so it animates.
-            if let Some(job) = self.scan.scan_job.as_mut() {
+            if let Some(job) = self.scan.job.as_mut() {
                 let label = match job.kind {
                     JobKind::First => tr.scanning,
                     JobKind::Next => tr.narrowing,
@@ -739,25 +730,23 @@ impl GameGeneApp {
 
         ui.horizontal(|ui| {
             egui::ComboBox::from_id_source("findmode")
-                .selected_text(match self.find.find_mode {
+                .selected_text(match self.find.mode {
                     FindMode::Text => tr.find_text,
                     FindMode::Aob => tr.find_aob,
                 })
                 .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.find.find_mode, FindMode::Text, tr.find_text)
+                    ui.selectable_value(&mut self.find.mode, FindMode::Text, tr.find_text)
                         .on_hover_text(tr.find_text_hint);
-                    ui.selectable_value(&mut self.find.find_mode, FindMode::Aob, tr.find_aob);
+                    ui.selectable_value(&mut self.find.mode, FindMode::Aob, tr.find_aob);
                 });
-            let resp =
-                ui.add(control_edit(&mut self.find.find_query, 220.0).hint_text(tr.find_hint));
+            let resp = ui.add(control_edit(&mut self.find.query, 220.0).hint_text(tr.find_hint));
             let entered = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.button(tr.find_search).clicked() || entered {
                 do_find = true;
             }
-            if !self.find.find_results.is_empty() {
+            if !self.find.results.is_empty() {
                 ui.label(
-                    RichText::new(format!("{} {}", self.find.find_results.len(), tr.matches))
-                        .weak(),
+                    RichText::new(format!("{} {}", self.find.results.len(), tr.matches)).weak(),
                 );
             }
         });
@@ -769,7 +758,7 @@ impl GameGeneApp {
 
         // The pinned pane is above the list and fixed in height, so picking
         // through hits does not make the text you are reading jump around.
-        if let Some(addr) = self.find.find_pinned {
+        if let Some(addr) = self.find.pinned {
             ui.horizontal(|ui| {
                 ui.monospace(
                     RichText::new(format!("{addr:#014X}"))
@@ -806,7 +795,7 @@ impl GameGeneApp {
                     // Selectable so it can be copied out — the whole reason a
                     // hover tooltip was not enough.
                     ui.add(
-                        egui::Label::new(RichText::new(&self.find.find_pinned_text).monospace())
+                        egui::Label::new(RichText::new(&self.find.pinned_text).monospace())
                             .selectable(true)
                             .wrap(),
                     );
@@ -822,8 +811,8 @@ impl GameGeneApp {
                     .num_columns(3)
                     .striped(true)
                     .show(ui, |ui| {
-                        for hit in &self.find.find_results {
-                            let selected = self.find.find_pinned == Some(hit.addr);
+                        for hit in &self.find.results {
+                            let selected = self.find.pinned == Some(hit.addr);
                             let label = if hit.encoding.is_empty() {
                                 format!("{:#014x}", hit.addr)
                             } else {
@@ -858,8 +847,8 @@ impl GameGeneApp {
             self.pin_find_hit(addr);
         }
         if unpin {
-            self.find.find_pinned = None;
-            self.find.find_pinned_text.clear();
+            self.find.pinned = None;
+            self.find.pinned_text.clear();
         }
         if let Some(addr) = find_add {
             self.add_to_table(addr, self.display_type());
@@ -868,9 +857,9 @@ impl GameGeneApp {
             self.open_hex_at(addr);
         }
         if let Some(addr) = dissect_from {
-            self.show_struct = true;
-            self.struct_base = addr;
-            self.struct_base_input = format!("{addr:X}");
+            self.dissect.show = true;
+            self.dissect.base = addr;
+            self.dissect.base_input = format!("{addr:X}");
             self.struct_detect();
         }
         if let Some(addr) = narrow_to {
@@ -880,8 +869,8 @@ impl GameGeneApp {
             // text that names it, and a few KB beats scanning the address space.
             let lo = addr.saturating_sub(FIND_RANGE_HALF);
             let hi = addr.saturating_add(FIND_RANGE_HALF);
-            self.scan.filter_addr_min = format!("{lo:X}");
-            self.scan.filter_addr_max = format!("{hi:X}");
+            self.scan.addr_min = format!("{lo:X}");
+            self.scan.addr_max = format!("{hi:X}");
             self.scan_tab = ScanTab::Value;
             self.status = format!("Results filtered to {lo:#X}…{hi:#X}");
         }
@@ -906,14 +895,14 @@ impl GameGeneApp {
         let mut do_rescan = false;
         let mut do_reset = false;
         ui.horizontal(|ui| {
-            ui.add(control_edit(&mut self.group_query, 200.0).hint_text(tr.group_values_hint));
+            ui.add(control_edit(&mut self.group.query, 200.0).hint_text(tr.group_values_hint));
             bar_label(ui, tr.group_span);
-            ui.add(egui::DragValue::new(&mut self.group_span).range(4..=65536));
+            ui.add(egui::DragValue::new(&mut self.group.span).range(4..=65536));
         });
         // While a group scan runs on the worker thread, show the same progress
         // bar as the value scan (determinate for the first scan, which reports a
         // fraction across every value's sweep; indeterminate for the rescan).
-        if let Some(job) = self.group_job.as_mut() {
+        if let Some(job) = self.group.job.as_mut() {
             let label = match job.kind {
                 JobKind::First => tr.scanning,
                 JobKind::Next => tr.narrowing,
@@ -937,12 +926,12 @@ impl GameGeneApp {
             ui.horizontal(|ui| {
                 // First scan locks after it runs (like value scan) so an
                 // accidental click can't wipe narrowed results — Reset unlocks it.
-                ui.add_enabled_ui(!self.group_scanned, |ui| {
+                ui.add_enabled_ui(!self.group.scanned, |ui| {
                     if ui.button(tr.first_scan).clicked() {
                         do_group = true;
                     }
                 });
-                ui.add_enabled_ui(self.group_scanned && !self.group_results.is_empty(), |ui| {
+                ui.add_enabled_ui(self.group.scanned && !self.group.results.is_empty(), |ui| {
                     if ui.button(tr.next_scan).clicked() {
                         do_rescan = true;
                     }
@@ -950,9 +939,9 @@ impl GameGeneApp {
                 if ui.button(tr.reset).clicked() {
                     do_reset = true;
                 }
-                if self.group_scanned {
+                if self.group.scanned {
                     ui.label(
-                        RichText::new(format!("{} {}", self.group_results.len(), tr.matches))
+                        RichText::new(format!("{} {}", self.group.results.len(), tr.matches))
                             .weak(),
                     );
                 }
@@ -960,7 +949,7 @@ impl GameGeneApp {
         }
         // Live interpretation of the query: floats become v…v+1 ranges, so
         // typing `12` immediately shows the `12…13` that will be searched.
-        if let Ok(qs) = parse_group_query(self.scan.value_type, &self.group_query) {
+        if let Ok(qs) = parse_group_query(self.scan.value_type, &self.group.query) {
             if qs.iter().any(|q| matches!(q, GroupQuery::Range(..))) {
                 let ranges: Vec<String> = qs.iter().map(group_query_label).collect();
                 ui.label(
@@ -993,7 +982,7 @@ impl GameGeneApp {
                     .num_columns(4)
                     .striped(true)
                     .show(ui, |ui| {
-                        for hit in &self.group_results {
+                        for hit in &self.group.results {
                             let address = hit.anchor;
                             let resp = ui
                                 .add(

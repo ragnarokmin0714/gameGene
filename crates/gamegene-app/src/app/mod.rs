@@ -199,7 +199,7 @@ struct ScanPanel {
     session: Option<ScanSession>,
     /// A scan running on a background thread, if any. While set, the scan
     /// controls show a progress bar and a cancel button instead.
-    scan_job: Option<ScanJob>,
+    job: Option<ScanJob>,
     /// Narrowing passes the drop-fluctuating-values filter still owes, and when
     /// the next one is due. Zero means the filter isn't running.
     settle_left: u8,
@@ -214,59 +214,59 @@ struct ScanPanel {
     /// list back into numbers you recognize, without touching the session.
     display_as: Option<ValueType>,
     // Results filter — a view over the candidates, not a narrowing step.
-    filter_addr_min: String,
-    filter_addr_max: String,
+    addr_min: String,
+    addr_max: String,
     filter_value: ValueFilter,
-    filter_lo: String,
-    filter_hi: String,
+    lo: String,
+    hi: String,
 }
 
 /// The find tab: the query, its hits, and the hit pinned open for reading.
 struct FindPanel {
     // Find (byte / text search)
-    find_query: String,
-    find_mode: FindMode,
+    query: String,
+    mode: FindMode,
     /// Each hit's address plus a snapshot of the bytes there, decoded for
     /// reading. Captured once when the search runs rather than re-read every
     /// frame: a text search can return thousands of hits, and one read per row
     /// per frame would be thousands of syscalls a second for a list that only
     /// ever shows a screenful.
-    find_results: Vec<FindHit>,
-    find_pinned_text: String,
+    results: Vec<FindHit>,
+    pinned_text: String,
     /// The hit whose surroundings are pinned open below the list, and the text
     /// read there. Pinned because a hover tooltip vanishes the moment the
     /// pointer moves toward it — unreadable for anything longer than a glance,
     /// and impossible to copy from.
-    find_pinned: Option<u64>,
+    pinned: Option<u64>,
 }
 
 /// The memory viewer window: where it is looking, what is selected, and any
 /// edit in progress.
 struct HexView {
     // Memory viewer
-    show_hex: bool,
-    hex_addr_input: String,
-    hex_addr: u64,
-    hex_sel: Option<u64>,
-    hex_write_type: ValueType,
-    hex_write_text: String,
+    show: bool,
+    addr_input: String,
+    addr: u64,
+    sel: Option<u64>,
+    write_type: ValueType,
+    write_text: String,
     /// Show every interpreted type in the memory viewer, not just the common few.
-    hex_more: bool,
+    more: bool,
     /// Screen rect of the hex grid as drawn last frame, so a wheel event over it
     /// can be routed to address stepping instead of to the scroll area.
-    hex_grid_rect: Option<egui::Rect>,
+    grid_rect: Option<egui::Rect>,
     /// Leftover wheel travel not yet worth a whole row, so a trackpad's fine
     /// scrolling accumulates instead of being rounded away every frame.
-    hex_scroll_accum: f32,
+    scroll_accum: f32,
     /// High nibble of a byte being typed over the hex grid, if any. A byte is
     /// written only once both digits are in, so a half-typed edit never reaches
     /// the game.
-    hex_nibble: Option<u8>,
+    nibble: Option<u8>,
     /// `(address, byte before the write)` for the last in-grid edit, so a
     /// mistyped byte can be put back. Cheat Engine has no undo here and a wrong
     /// byte in a live game is otherwise unrecoverable; the fill writer already
     /// set the precedent that a write this tool makes can be taken back.
-    hex_undo: Option<(u64, u8)>,
+    undo: Option<(u64, u8)>,
 }
 
 impl Default for ScanPanel {
@@ -279,15 +279,15 @@ impl Default for ScanPanel {
             value_text: String::new(),
             value2_text: String::new(),
             session: None,
-            scan_job: None,
+            job: None,
             settle_left: 0,
             settle_next: None,
             display_as: None,
-            filter_addr_min: String::new(),
-            filter_addr_max: String::new(),
+            addr_min: String::new(),
+            addr_max: String::new(),
             filter_value: ValueFilter::default(),
-            filter_lo: String::new(),
-            filter_hi: String::new(),
+            lo: String::new(),
+            hi: String::new(),
         }
     }
 }
@@ -295,11 +295,11 @@ impl Default for ScanPanel {
 impl Default for FindPanel {
     fn default() -> Self {
         FindPanel {
-            find_query: String::new(),
-            find_mode: FindMode::Text,
-            find_results: Vec::new(),
-            find_pinned_text: String::new(),
-            find_pinned: None,
+            query: String::new(),
+            mode: FindMode::Text,
+            results: Vec::new(),
+            pinned_text: String::new(),
+            pinned: None,
         }
     }
 }
@@ -307,82 +307,102 @@ impl Default for FindPanel {
 impl Default for HexView {
     fn default() -> Self {
         HexView {
-            show_hex: false,
-            hex_addr_input: String::new(),
-            hex_addr: 0,
-            hex_sel: None,
-            hex_write_type: ValueType::I32,
-            hex_write_text: String::new(),
-            hex_more: false,
-            hex_grid_rect: None,
-            hex_scroll_accum: 0.0,
-            hex_nibble: None,
-            hex_undo: None,
+            show: false,
+            addr_input: String::new(),
+            addr: 0,
+            sel: None,
+            write_type: ValueType::I32,
+            write_text: String::new(),
+            more: false,
+            grid_rect: None,
+            scroll_accum: 0.0,
+            nibble: None,
+            undo: None,
         }
     }
 }
 
-pub struct GameGeneApp {
-    // Attachment
+/// The process-attachment panel: what is listed, what is filtered, what is
+/// attached. The `MemorySource` itself stays on `GameGeneApp` — every panel
+/// reads through it, so it is genuinely app-wide rather than this panel's.
+#[derive(Default)]
+struct Attach {
     processes: Vec<ProcessInfo>,
     filter: String,
-    source: Option<Arc<dyn MemorySource>>,
-    attached_name: String,
-    /// Raw attached process name (no pid), for defaulting the save-table
-    /// file name to the game being edited.
-    attached_game: String,
+    /// Display name of the attached process, pid included.
+    name: String,
+    /// Raw process name, for defaulting the saved table's file name.
+    game: String,
     selected_pid: Option<u32>,
     /// Last foreground process that wasn't ourselves — the "detect game" target.
     last_foreground: Option<ProcessInfo>,
+}
 
-    // Cheat table
+/// The cheat table and the staging state around adding to it.
+#[derive(Default)]
+struct Cheats {
     table: CheatTable,
-    entry_counter: u32,
+    counter: u32,
     /// Whether the "clear the whole table" confirmation is showing.
     confirm_clear: bool,
-
-    // Which scan tab is active (single value vs. group of values)
-    scan_tab: ScanTab,
-
-    // Group scan (multiple values close together)
-    group_query: String,
-    group_span: u64,
-    group_results: Vec<GroupHit>,
-    /// A running group scan, if any (background thread, like `scan_job`).
-    group_job: Option<GroupJob>,
-    /// Whether a first group scan has run — locks first scan until Reset, so an
-    /// accidental click can't wipe narrowed group results (mirrors value scan).
-    group_scanned: bool,
-
-    // A cell click in the array view stages an add here; a confirmation window
-    // (with an editable label) turns it into a table entry.
+    /// An array cell click stages an add here; a confirmation window turns it
+    /// into an entry.
     pending_add: Option<(u64, ValueType)>,
-    pending_add_label: String,
+    pending_label: String,
+}
 
-    // Pointer paths — candidates for one table entry, narrowed across restarts.
-    //
-    // Kept in app state rather than on the entry: they are working material,
-    // only one of them ever becomes the entry's locator, and a list that has
-    // not yet survived a restart is not worth saving to a cheat table.
-    show_ptr: bool,
+/// The group-scan tab: several values that must sit close together.
+struct GroupPanel {
+    query: String,
+    span: u64,
+    results: Vec<GroupHit>,
+    job: Option<GroupJob>,
+    /// Whether a first scan has run — locks it until Reset, so an accidental
+    /// click cannot wipe narrowed results.
+    scanned: bool,
+}
+
+impl Default for GroupPanel {
+    fn default() -> Self {
+        GroupPanel {
+            query: String::new(),
+            // Wide enough to span a typical struct, narrow enough that
+            // unrelated values rarely fall inside it.
+            span: 512,
+            results: Vec::new(),
+            job: None,
+            scanned: false,
+        }
+    }
+}
+
+/// Pointer-path candidates for one table entry, narrowed across restarts.
+///
+/// Working material rather than a finding: only one candidate ever becomes an
+/// entry's locator, and a list that has not survived a restart is not worth
+/// saving to a cheat table.
+#[derive(Default)]
+struct PointerPanel {
+    show: bool,
     /// Which table entry the candidates belong to.
-    ptr_entry: Option<u64>,
-    ptr_paths: Vec<Locator>,
-    /// How many candidates the first scan produced, so the narrowing is visible.
-    ptr_initial: usize,
-    /// Target address for the next revalidation pass — where the value lives in
-    /// the *current* run, which is not where it lived when the paths were found.
-    ptr_target_input: String,
+    entry: Option<u64>,
+    paths: Vec<Locator>,
+    /// How many the first scan produced, so the narrowing is visible.
+    initial: usize,
+    /// Where the value lives in the *current* run — not where it lived when
+    /// the paths were found.
+    target_input: String,
+}
 
-    // Structure / array dissection
-    show_struct: bool,
-    struct_base: u64,
-    struct_base_input: String,
-    struct_stride: usize,
-    struct_stride_input: String,
-    struct_rows: usize,
-    struct_fields: Vec<Field>,
-    // Fill / bulk write (operates on the dissected array)
+/// Structure dissection and the bulk fill writer that operates on it.
+struct DissectPanel {
+    show: bool,
+    base: u64,
+    base_input: String,
+    stride: usize,
+    stride_input: String,
+    rows: usize,
+    fields: Vec<Field>,
     fill_field: usize,
     fill_increment: bool,
     fill_value: String,
@@ -392,32 +412,61 @@ pub struct GameGeneApp {
     fill_plan: Vec<(u64, Vec<u8>)>,
     /// Original bytes from the last applied fill, for undo.
     fill_backup: Vec<(u64, Vec<u8>)>,
+}
 
-    // Chrome
+impl Default for DissectPanel {
+    fn default() -> Self {
+        DissectPanel {
+            show: false,
+            base: 0,
+            base_input: String::new(),
+            stride: 0,
+            stride_input: String::new(),
+            rows: 16,
+            fields: Vec::new(),
+            fill_field: 0,
+            fill_increment: false,
+            fill_value: String::new(),
+            fill_step: "1".to_owned(),
+            fill_count: 0,
+            fill_plan: Vec::new(),
+            fill_backup: Vec::new(),
+        }
+    }
+}
+
+pub struct GameGeneApp {
+    /// The attached process. App-wide on purpose: every panel reads through it.
+    source: Option<Arc<dyn MemorySource>>,
+    /// Which scan tab is showing.
+    scan_tab: ScanTab,
+
+    attach: Attach,
+    cheats: Cheats,
+    scan: ScanPanel,
+    group: GroupPanel,
+    find: FindPanel,
+    ptr: PointerPanel,
+    hex: HexView,
+    dissect: DissectPanel,
+
+    // Chrome and cross-cutting state. These stay flat because they have no
+    // single panel: `status` is written from every subsystem, and the theme,
+    // language and key bindings apply to the whole window.
     theme: ThemeChoice,
     applied_theme: Option<(theme::Skin, bool)>,
     /// System CJK font bytes, loaded once; reused on every font rebuild.
     cjk_font: Option<Vec<u8>>,
-    /// Whether the serif face is currently installed, to avoid rebuilding fonts
-    /// every frame.
+    /// Whether the serif face is installed, to avoid rebuilding fontsevery frame.
     applied_serif: Option<bool>,
     lang: Lang,
-
-    // Settings / shortcuts
     keys: KeyBindings,
     show_settings: bool,
     /// Action whose shortcut is being re-bound (waiting for a key press).
     capturing: Option<Action>,
-
     status: String,
     last_freeze: Instant,
     started: Instant,
-    /// The single-value scan tab.
-    scan: ScanPanel,
-    /// The find tab.
-    find: FindPanel,
-    /// The memory viewer window.
-    hex: HexView,
 }
 
 impl GameGeneApp {
@@ -446,46 +495,20 @@ impl GameGeneApp {
         let cjk_font = fonts::load_cjk();
         fonts::apply(egui_ctx, false, &cjk_font);
         GameGeneApp {
+            attach: Attach {
+                // The list is the one thing here that needs the OS at startup.
+                processes: list_processes(),
+                ..Attach::default()
+            },
+            cheats: Cheats::default(),
             scan: ScanPanel::default(),
+            group: GroupPanel::default(),
             find: FindPanel::default(),
+            ptr: PointerPanel::default(),
             hex: HexView::default(),
-            processes: list_processes(),
-            filter: String::new(),
+            dissect: DissectPanel::default(),
             source: None,
-            attached_name: String::new(),
-            attached_game: String::new(),
-            selected_pid: None,
-            last_foreground: None,
-            table: CheatTable::new(),
-            entry_counter: 0,
-            confirm_clear: false,
             scan_tab: ScanTab::default(),
-            group_query: String::new(),
-            group_span: 512,
-            group_results: Vec::new(),
-            group_job: None,
-            group_scanned: false,
-            pending_add: None,
-            pending_add_label: String::new(),
-            show_ptr: false,
-            ptr_entry: None,
-            ptr_paths: Vec::new(),
-            ptr_initial: 0,
-            ptr_target_input: String::new(),
-            show_struct: false,
-            struct_base: 0,
-            struct_base_input: String::new(),
-            struct_stride: 0,
-            struct_stride_input: String::new(),
-            struct_rows: 16,
-            struct_fields: Vec::new(),
-            fill_field: 0,
-            fill_increment: false,
-            fill_value: String::new(),
-            fill_step: "1".to_owned(),
-            fill_count: 0,
-            fill_plan: Vec::new(),
-            fill_backup: Vec::new(),
             theme: saved.theme,
             applied_theme: None,
             cjk_font,
@@ -527,16 +550,16 @@ impl eframe::App for GameGeneApp {
         // otherwise clobber the real game as the user switches windows.
         if let Some(fg) = foreground_process() {
             if fg.pid != std::process::id() && fg.pid != 0 && !process::is_shell_process(&fg.name) {
-                self.last_foreground = Some(fg);
+                self.attach.last_foreground = Some(fg);
             }
         }
 
         // Enforce frozen entries on a fixed cadence.
         if let Some(src) = self.source.as_deref() {
-            if self.table.entries.iter().any(|e| e.frozen)
+            if self.cheats.table.entries.iter().any(|e| e.frozen)
                 && self.last_freeze.elapsed() >= Duration::from_millis(FREEZE_INTERVAL_MS)
             {
-                self.table.tick_frozen(src);
+                self.cheats.table.tick_frozen(src);
                 self.last_freeze = Instant::now();
             }
         }
@@ -769,9 +792,9 @@ mod tests {
         let mem = Arc::new(MockMemory::new(BASE, 4096));
         let mut app = GameGeneApp::with_context(ctx);
         app.source = Some(mem.clone());
-        app.hex.show_hex = true;
-        app.hex.hex_addr = BASE;
-        app.hex.hex_sel = Some(BASE);
+        app.hex.show = true;
+        app.hex.addr = BASE;
+        app.hex.sel = Some(BASE);
         (app, mem)
     }
 
@@ -790,13 +813,9 @@ mod tests {
 
         let _ = ctx.run(typed("4"), |ctx| app.hex_window(ctx));
 
-        assert_eq!(
-            app.hex.hex_nibble,
-            Some(4),
-            "the digit is held, not written"
-        );
+        assert_eq!(app.hex.nibble, Some(4), "the digit is held, not written");
         assert_eq!(byte_at(&mem, BASE), 0, "memory is untouched");
-        assert_eq!(app.hex.hex_sel, Some(BASE), "the cursor has not moved");
+        assert_eq!(app.hex.sel, Some(BASE), "the cursor has not moved");
     }
 
     /// Two digits write the byte and step to the next one, so a run can be
@@ -810,8 +829,8 @@ mod tests {
         let _ = ctx.run(typed("a"), |ctx| app.hex_window(ctx));
 
         assert_eq!(byte_at(&mem, BASE), 0x4A);
-        assert_eq!(app.hex.hex_nibble, None);
-        assert_eq!(app.hex.hex_sel, Some(BASE + 1));
+        assert_eq!(app.hex.nibble, None);
+        assert_eq!(app.hex.sel, Some(BASE + 1));
     }
 
     /// Both digits arriving in one frame must both land — typing fast is not a
@@ -824,7 +843,7 @@ mod tests {
         let _ = ctx.run(typed("ff"), |ctx| app.hex_window(ctx));
 
         assert_eq!(byte_at(&mem, BASE), 0xFF);
-        assert_eq!(app.hex.hex_sel, Some(BASE + 1));
+        assert_eq!(app.hex.sel, Some(BASE + 1));
     }
 
     #[test]
@@ -838,7 +857,7 @@ mod tests {
         let _ = ctx.run(typed("a"), |ctx| app.hex_window(ctx));
 
         assert_eq!(byte_at(&mem, BASE), 0, "nothing was written");
-        assert_eq!(app.hex.hex_nibble, Some(0xA));
+        assert_eq!(app.hex.nibble, Some(0xA));
     }
 
     /// Moving away must abandon the pending nibble rather than complete a byte
@@ -852,7 +871,7 @@ mod tests {
         let _ = ctx.run(pressed(egui::Key::ArrowRight), |ctx| app.hex_window(ctx));
         let _ = ctx.run(typed("a"), |ctx| app.hex_window(ctx));
 
-        assert_eq!(app.hex.hex_nibble, Some(0xA));
+        assert_eq!(app.hex.nibble, Some(0xA));
         assert_eq!(byte_at(&mem, BASE), 0);
         assert_eq!(byte_at(&mem, BASE + 1), 0);
     }
@@ -870,7 +889,7 @@ mod tests {
 
         app.undo_byte();
         assert_eq!(byte_at(&mem, BASE), 0x11);
-        assert!(app.hex.hex_undo.is_none(), "undo is single-level");
+        assert!(app.hex.undo.is_none(), "undo is single-level");
     }
 
     /// With nothing scanned the first-scan modes are what is on offer, so a
