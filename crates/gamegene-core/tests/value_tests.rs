@@ -53,3 +53,50 @@ fn float_comparisons_still_work_and_nan_is_unordered() {
         Some(Ordering::Less)
     );
 }
+
+/// The input box takes arbitrary text. These are the shapes that must be
+/// rejected rather than accepted into a scan that can only disappoint.
+#[test]
+fn junk_input_is_rejected_per_type() {
+    use gamegene_core::value::ValueType;
+    for (ty, text) in [
+        (ValueType::I32, ""),
+        (ValueType::I32, "   "),
+        (ValueType::I32, "1.5"),                  // not an integer
+        (ValueType::I32, "0x1F"),                 // hex is not accepted here
+        (ValueType::I32, "1_000"),                // Rust literal syntax is not user syntax
+        (ValueType::U32, "-1"),                   // unsigned
+        (ValueType::I32, "99999999999999999999"), // out of range
+        (ValueType::I8, "128"),                   // one past i8::MAX
+    ] {
+        assert!(
+            ScanValue::parse(ty, text).is_err(),
+            "{:?} should reject {text:?}",
+            ty.label()
+        );
+    }
+    // Leading `+` and surrounding space are ordinary typing, not junk.
+    assert_eq!(
+        ScanValue::parse(ValueType::I32, " +5 "),
+        Ok(ScanValue::I32(5))
+    );
+    assert_eq!(
+        ScanValue::parse(ValueType::I8, "-128"),
+        Ok(ScanValue::I8(-128))
+    );
+}
+
+/// `NaN` and the infinities parse as floats but can never match anything —
+/// equality is how Exact/Changed/Unchanged compare, and `NaN != NaN`. Accepting
+/// them yields a scan that runs, finds nothing, and explains nothing.
+#[test]
+fn non_finite_floats_are_rejected_as_search_targets() {
+    use gamegene_core::value::ValueType;
+    for text in ["NaN", "nan", "inf", "-inf", "infinity"] {
+        assert!(ScanValue::parse(ValueType::F32, text).is_err(), "{text:?}");
+        assert!(ScanValue::parse(ValueType::F64, text).is_err(), "{text:?}");
+    }
+    // Ordinary floats, including zero and negatives, are unaffected.
+    assert!(ScanValue::parse(ValueType::F32, "0").is_ok());
+    assert!(ScanValue::parse(ValueType::F32, "-2.5e3").is_ok());
+}

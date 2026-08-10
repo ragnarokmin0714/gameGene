@@ -150,8 +150,8 @@ impl ScanValue {
             ValueType::U16 => ScanValue::U16(t.parse().map_err(|_| err())?),
             ValueType::U32 => ScanValue::U32(t.parse().map_err(|_| err())?),
             ValueType::U64 => ScanValue::U64(t.parse().map_err(|_| err())?),
-            ValueType::F32 => ScanValue::F32(t.parse().map_err(|_| err())?),
-            ValueType::F64 => ScanValue::F64(t.parse().map_err(|_| err())?),
+            ValueType::F32 => ScanValue::F32(finite(t.parse().map_err(|_| err())?, text)?),
+            ValueType::F64 => ScanValue::F64(finite(t.parse().map_err(|_| err())?, text)?),
         })
     }
 
@@ -225,6 +225,22 @@ impl ScanValue {
             ScanValue::F32(v) => float_str(v.to_string(), v.is_finite()),
             ScanValue::F64(v) => float_str(v.to_string(), v.is_finite()),
         }
+    }
+}
+
+/// Reject `NaN` and the infinities as a search target.
+///
+/// Both parse happily and then quietly match nothing: equality is how `Exact`,
+/// `Changed` and `Unchanged` compare, and `NaN != NaN`, while an infinite bound
+/// makes a range meaningless. Rust's float parser accepts all three, so without
+/// this the user gets a scan that runs, finds zero, and gives no reason.
+fn finite<T: Into<f64> + Copy>(v: T, text: &str) -> Result<T, ScanError> {
+    if v.into().is_finite() {
+        Ok(v)
+    } else {
+        Err(ScanError::Parse(format!(
+            "`{text}` cannot be searched for — it never compares equal to anything"
+        )))
     }
 }
 

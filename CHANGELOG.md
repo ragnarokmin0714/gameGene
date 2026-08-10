@@ -44,6 +44,15 @@ breaking changes).
   meant "no scan yet".
 
 ### Fixed
+- **A fill no longer wraps round the address space.** `fill::field_addr` used
+  plain arithmetic on an address the user types into a hex box, so a base near
+  `u64::MAX` panicked in debug and — worse — wrapped in release, pointing a
+  bulk write of up to 8,192 records at somewhere nothing asked for. The array
+  *view* had been written with `checked_add` all along; the path that writes to
+  memory had not. Records now stop where the address space does.
+- **`NaN` and the infinities are rejected as search targets.** All three parse
+  as floats and then match nothing — equality is how Exact/Changed/Unchanged
+  compare and `NaN != NaN` — so the scan ran, found zero, and gave no reason.
 - **The inspector no longer lags a frame behind a write.** Typed edits are
   applied *before* the window reads its 256-byte page, so the hex grid, the
   ASCII gutter and the interpreted values above all render the same post-write

@@ -155,3 +155,51 @@ fn parse_maps_line(line: &str) -> Option<MemoryRegion> {
         writable: perms.as_bytes().get(1) == Some(&b'w'),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `/proc/<pid>/maps` is the one place this crate parses text, and it is the
+    /// crate where every `unsafe` lives — the parsing half at least can be held
+    /// to the same standard as core.
+    #[test]
+    fn readable_mappings_are_parsed_with_their_permissions() {
+        let r = parse_maps_line("7f0000000000-7f0000001000 r--p 00000000 00:00 0").unwrap();
+        assert_eq!(r.base, 0x7f0000000000);
+        assert_eq!(r.size, 0x1000);
+        assert!(!r.writable);
+
+        let w = parse_maps_line("400000-401000 rw-p 00000000 08:01 123 /usr/bin/game").unwrap();
+        assert!(w.writable);
+        assert_eq!(w.size, 0x1000);
+    }
+
+    #[test]
+    fn unreadable_and_malformed_lines_are_skipped() {
+        // No read permission: nothing to scan there.
+        assert!(parse_maps_line("400000-401000 ---p 00000000 00:00 0").is_none());
+        assert!(parse_maps_line("400000-401000 -w-p 00000000 00:00 0").is_none());
+        // Truncated or nonsense lines must not panic.
+        assert!(parse_maps_line("").is_none());
+        assert!(parse_maps_line("400000-401000").is_none());
+        assert!(parse_maps_line("not-an-address r--p").is_none());
+        assert!(parse_maps_line("400000 r--p 0 0 0").is_none());
+    }
+
+    /// An end below the start would otherwise underflow into an enormous size
+    /// and send the scanner reading gigabytes that are not there.
+    #[test]
+    fn a_backwards_range_yields_no_size() {
+        let r = parse_maps_line("401000-400000 r--p 00000000 00:00 0").unwrap();
+        assert_eq!(r.size, 0, "saturating, not wrapped");
+    }
+
+    #[test]
+    fn the_path_column_survives_spaces_in_the_name() {
+        let line = "400000-401000 r--p 00000000 08:01 99 /home/u/My Game/game.exe";
+        assert_eq!(maps_path(line), "/home/u/My Game/game.exe");
+        // Anonymous mappings have no path.
+        assert_eq!(maps_path("400000-401000 rw-p 00000000 00:00 0"), "");
+    }
+}
