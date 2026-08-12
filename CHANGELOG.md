@@ -7,6 +7,8 @@ breaking changes).
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-08-13
+
 ### Added
 - **Type hex straight over a byte in the memory viewer.** Two digits overwrite
   the selected cell and the write goes out immediately, the way Cheat Engine's
