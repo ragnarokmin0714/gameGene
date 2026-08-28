@@ -269,6 +269,18 @@ impl GameGeneApp {
                                     apply_id = Some(entry.id);
                                 }
                             });
+                            // A note on the entry — what it is, how it was
+                            // found — so a saved table is self-documenting when
+                            // it is reopened weeks later. Full width, multi-line
+                            // capable, and persisted with the entry (the field
+                            // was already serialized; this is only the editor).
+                            ui.add(
+                                egui::TextEdit::multiline(&mut entry.notes)
+                                    .desired_rows(1)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text(tr.notes_hint)
+                                    .font(egui::TextStyle::Small),
+                            );
                         });
                     }
                 });

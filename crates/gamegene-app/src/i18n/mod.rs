@@ -117,6 +117,7 @@ pub struct Tr {
     pub find_narrow: &'static str,
     pub find_narrow_hint: &'static str,
     pub find_aob: &'static str,
+    pub notes_hint: &'static str,
 
     // Watchpoints — "find what accesses this address".
     pub watch_title: &'static str,

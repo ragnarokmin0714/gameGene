@@ -8,6 +8,12 @@ breaking changes).
 ## [Unreleased]
 
 ### Added
+- **Notes on a cheat-table entry.** Each entry gets a free-form note field —
+  what it is, how it was found, "freeze this *and* the source at +0x18" — so a
+  table reopened weeks later documents itself. The `notes` field was already on
+  `TableEntry` and already serialized; this is the editor and the save/load
+  round-trip coverage. A table written before the field existed still loads
+  (`#[serde(default)]`), its note simply empty.
 - **Watchpoints — "find what accesses this address".** Watch a value's address
   and list the code that reads or writes it, the way to get from a wandering
   heap address to the instruction, and from there to a struct base and a

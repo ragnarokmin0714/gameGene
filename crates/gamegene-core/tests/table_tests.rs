@@ -119,6 +119,45 @@ fn json_round_trip_preserves_entries_and_bumps_next_id() {
     assert!(new_id > id);
 }
 
+/// A note on an entry survives the save/load round-trip — the whole point of
+/// the field is that a table reopened weeks later still explains itself.
+#[test]
+fn notes_survive_the_round_trip() {
+    let mut table = CheatTable::new();
+    let id = table.add(entry("Gold", Locator::Absolute(0x1000), None));
+    table.get_mut(id).unwrap().notes = "cached copy - freeze this AND the source at +0x18".into();
+
+    let loaded = CheatTable::from_json(&table.to_json().unwrap()).unwrap();
+    assert_eq!(
+        loaded.entries[0].notes,
+        "cached copy - freeze this AND the source at +0x18"
+    );
+}
+
+/// A table written before the notes field existed still loads: the field is
+/// `#[serde(default)]`, so an old file's missing `notes` becomes empty rather
+/// than failing the whole load.
+#[test]
+fn an_old_table_without_notes_still_loads() {
+    let json = r#"{
+        "version": 1,
+        "game_hint": "",
+        "entries": [
+            {
+                "id": 1,
+                "label": "HP",
+                "value_type": "I32",
+                "locator": { "Absolute": 4096 },
+                "desired": null,
+                "frozen": false
+            }
+        ]
+    }"#;
+    let loaded = CheatTable::from_json(json).expect("a pre-notes table must still load");
+    assert_eq!(loaded.entries.len(), 1);
+    assert_eq!(loaded.entries[0].notes, "");
+}
+
 #[test]
 fn rejects_unknown_format_version() {
     let json = r#"{"version":9999,"game_hint":"","entries":[]}"#;

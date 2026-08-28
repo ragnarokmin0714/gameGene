@@ -178,9 +178,6 @@ save editor that knows any particular game.
   reading and writing another process's memory — it completes a malware
   profile that no amount of explaining will talk an antivirus out of. The
   limitation is the point, not an obstacle to route around.
-- Descriptions / comments on cheat-table entries so a saved table is
-  self-documenting. **Smaller than it looks: `TableEntry.notes` already exists
-  and is serialized — only the UI to edit and show it is missing.**
 
 ## Performance
 
