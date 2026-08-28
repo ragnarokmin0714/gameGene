@@ -163,6 +163,7 @@ impl GameGeneApp {
                 let mut apply_id = None;
                 let mut pin_id = None;
                 let mut goto_addr = None;
+                let mut watch_addr = None;
 
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     for entry in &mut self.cheats.table.entries {
@@ -195,6 +196,17 @@ impl GameGeneApp {
                                         .clicked()
                                     {
                                         goto_addr = Some(a);
+                                    }
+                                    // Find what writes this address: the fast
+                                    // path from a wandering heap value to the
+                                    // instruction and, from there, a pointer
+                                    // path that survives a restart.
+                                    if ui
+                                        .small_button(tr.watch_open)
+                                        .on_hover_text(tr.watch_purpose)
+                                        .clicked()
+                                    {
+                                        watch_addr = Some(a);
                                     }
                                 } else {
                                     ui.label(RichText::new("—").weak());
@@ -266,6 +278,9 @@ impl GameGeneApp {
                     self.hex.addr = a & !0xF;
                     self.hex.sel = Some(a);
                     self.hex.addr_input = format!("{a:X}");
+                }
+                if let Some(a) = watch_addr {
+                    self.open_watch_at(a);
                 }
                 if let Some(id) = remove_id {
                     self.cheats.table.remove(id);

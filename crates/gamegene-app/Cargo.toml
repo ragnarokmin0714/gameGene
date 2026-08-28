@@ -12,6 +12,12 @@ path = "src/lib.rs"
 name = "gamegene"
 path = "src/main.rs"
 
+[features]
+# Forward the watchpoint debugger loop through to the platform crate. Off by
+# default, and only meaningful on Windows; see ROADMAP "Watchpoints".
+default = []
+watchpoints = ["gamegene-platform/watchpoints"]
+
 [dependencies]
 gamegene-core = { path = "../gamegene-core" }
 gamegene-platform = { path = "../gamegene-platform" }

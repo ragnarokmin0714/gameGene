@@ -18,6 +18,7 @@ pub mod scan;
 pub mod structure;
 pub mod table;
 pub mod value;
+pub mod watch;
 
 pub use error::{MemError, ScanError, TableError};
 pub use fill::{plan_fixed, plan_increment, MAX_FILL};
@@ -29,3 +30,7 @@ pub use scan::{Compare, Match, ResultFilter, ScanControl, ScanSession};
 pub use structure::{detect_stride_in, dissect, Dissection, Field, StrideOptions};
 pub use table::{table_file_stem, CheatTable, Locator, TableEntry};
 pub use value::{ScanValue, ValueType};
+pub use watch::{
+    describe_code_address, DebugRegs, WatchControl, WatchHit, WatchKind, WatchLog, WatchRequest,
+    WatchWidth, MAX_WATCHPOINTS,
+};

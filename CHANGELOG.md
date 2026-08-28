@@ -7,6 +7,39 @@ breaking changes).
 
 ## [Unreleased]
 
+### Added
+- **Watchpoints — "find what accesses this address".** Watch a value's address
+  and list the code that reads or writes it, the way to get from a wandering
+  heap address to the instruction, and from there to a struct base and a
+  pointer path that survives a restart. Opens from a cheat-table row's *Find
+  what accesses this* button; the hit table shows each site as
+  `module+offset` (the part that outlives ASLR), how many times it fired, and
+  its thread, busiest first. Clicking a site copies it.
+  - Windows-only, and **behind the `watchpoints` feature, off by default.** The
+    mechanism is a debugger loop (`DebugActiveProcess` + `WaitForDebugEvent`)
+    driving hardware data breakpoints in the x86 debug registers
+    (`SetThreadContext` with `CONTEXT_DEBUG_REGISTERS`), programmed on every
+    thread including ones spawned after attach. That API surface is a stronger
+    "hacking tool" signal to antivirus than plain RPM/WPM, so a build that does
+    not want the feature does not carry it — the limitation is deliberate, like
+    the `RegisterHotKey` ceiling.
+  - Detaching never takes the game down: `DebugSetProcessKillOnExit(FALSE)` is
+    set immediately after attach, and closing the window (or dropping the job)
+    stops the loop and detaches.
+  - The portable half lives in `gamegene-core::watch` and is fully tested with
+    no game running: DR7 assembly (including the out-of-order 8-byte length
+    code), hit aggregation by instruction, alignment refusal, and
+    `module+offset` formatting. The Windows debugger glue is the only part that
+    needs a live target — a manual smoke test is listed in the ROADMAP.
+
+### Changed
+- `gamegene-platform` gains a `watchpoints` feature; `gamegene-app` forwards it
+  as its own `watchpoints` feature. Neither is on by default.
+
+### Fixed
+- Process list sorting used a double-allocating `sort_by`; now `sort_by_key`.
+  (Only ever compiled on Windows, so CI's Linux clippy never flagged it.)
+
 ## [0.22.0] - 2026-08-13
 
 ### Added

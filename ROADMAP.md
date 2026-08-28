@@ -105,35 +105,29 @@ code to run inside the game is out of scope, whatever it would buy.
 Cheat Engine's most valuable discovery tool: watch an address and list the
 instructions that read/write it, to find the struct base and pointer path.
 
-Mechanism (Windows first): a hardware data breakpoint in a debug register
-(DR0–DR3) raises `EXCEPTION_SINGLE_STEP`; catch it as a debugger via
-`DebugActiveProcess` + a `WaitForDebugEvent` loop, and the faulting thread's
-`RIP` is the accessing instruction. Most of the Win32 surface lives under the
-already-enabled `Win32_System_Diagnostics_Debug`.
+**v1 shipped (Unreleased).** A `gamegene-core::watch` abstraction (DR7 assembly,
+hit aggregation, `module+offset` formatting — all unit-tested against no game);
+a Windows debugger loop in `gamegene-platform::watch_win` behind the
+`watchpoints` feature; an app panel opened from a cheat-table row. The sharp
+edges below were all handled: kill-on-exit disabled at attach, every thread
+(incl. later ones) armed, all debug events continued, and the feature gated off
+by default for the antivirus reason. **Verify on a live Windows target** before
+the flagship tag — this is the manual smoke test the design always required:
+- watch a value known to change; hits list `module+offset`;
+- a value written by a thread *created after attach* still registers;
+- stop, and the game keeps running (kill-on-exit off, registers cleared);
+- watching a per-frame value does not deadlock the game (every event continued).
 
-- **v1 (Windows-only, no disassembly):** a platform debug-event loop on its own
-  thread; a `gamegene-core` watch abstraction streaming `WatchHit { rip,
-  thread_id, hit_count }`; an app panel listing hits as `module+offset`. This
-  alone delivers ~80% of the value.
+Remaining:
+
 - **v2 (CE-level):** disassemble the hit site (`iced-x86`), show operands /
   registers, and the reverse direction ("what addresses does this instruction
-  touch").
-
-Sharp edges to design for, not bolt on:
-
-- Call `DebugSetProcessKillOnExit(FALSE)` or quitting GameGene kills the game.
-- Program debug registers on every thread, including ones created later
-  (`CREATE_THREAD_DEBUG_EVENT`); service *all* debug events or the target hangs.
-- Breaks the "core is testable without a real game" property — this feature is
-  effectively manual-test-only on a live Windows target.
-- `DebugActiveProcess` is a stronger "hacking tool" signal than RPM/WPM: expect
-  it to worsen the antivirus false-positive picture and to trip anti-debug
-  protections (Denuvo / anti-cheat). Single-player, unprotected games only.
-- Linux/Proton parity would need a separate `ptrace` + `POKEUSER` backend;
+  touch"). v1 reports the instruction *after* the access (traps, not faults),
+  so the exact instruction needs the disassembler v2 brings.
+- **More than one watch at a time.** The hardware allows four (DR0–DR3) and the
+  core assembles all four; the panel arms one. `MAX_WATCHPOINTS` is the anchor.
+- **Linux/Proton parity** would need a separate `ptrace` + `POKEUSER` backend;
   Windows-first is an accepted asymmetry (CE is Windows-only too).
-
-Heavy enough to be its own flagship release, not bundled with quality-of-life
-work.
 
 ## Save-file editing (`FileSource`)
 

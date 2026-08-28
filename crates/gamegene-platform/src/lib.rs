@@ -20,6 +20,12 @@ mod windows;
 #[cfg(target_os = "windows")]
 use windows as backend;
 
+/// The Windows watchpoint backend (hardware debug registers via a debugger
+/// loop). Behind the `watchpoints` feature so a build that does not want the
+/// DebugActiveProcess/SetThreadContext API surface does not carry it.
+#[cfg(all(target_os = "windows", feature = "watchpoints"))]
+pub mod watch_win;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

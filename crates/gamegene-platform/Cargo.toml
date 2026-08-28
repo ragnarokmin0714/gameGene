@@ -7,12 +7,21 @@ license.workspace = true
 [dependencies]
 gamegene-core = { path = "../gamegene-core" }
 
+[features]
+# The watchpoint debugger loop. Off by default: it pulls in the
+# DebugActiveProcess / SetThreadContext API surface, which is a stronger
+# "hacking tool" signal to antivirus than plain RPM/WPM, so a build that does
+# not want the feature does not carry it. See ROADMAP "Watchpoints".
+default = []
+watchpoints = []
+
 # Windows: real process access via the official Win32 bindings.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Kernel",
     "Win32_System_Memory",
     "Win32_System_Threading",
     "Win32_System_ProcessStatus",
