@@ -176,7 +176,7 @@ impl ScanControl {
         self.total.store(total, AtomicOrdering::Relaxed);
     }
 
-    fn add_scanned(&self, n: u64) {
+    pub(crate) fn add_scanned(&self, n: u64) {
         self.scanned.fetch_add(n, AtomicOrdering::Relaxed);
     }
 

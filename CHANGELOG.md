@@ -8,6 +8,15 @@ breaking changes).
 ## [Unreleased]
 
 ### Added
+- **The pointer scan runs on a background thread.** Pinning a value to hunt a
+  pointer path swept the whole address space inline, freezing the window with
+  no progress and no way out — worse since pinning started opening a window
+  rather than finishing silently. It now runs on a worker (the `ScanJob` /
+  `ScanControl` machinery the value and group scans already use): the window
+  opens at once with a progress bar and a cancel button, and the results
+  install when the sweep finishes. A cancelled scan yields the paths found so
+  far — every returned chain is validated, so a partial list is correct, just
+  not exhaustive — and the window says the results are partial.
 - **Notes on a cheat-table entry.** Each entry gets a free-form note field —
   what it is, how it was found, "freeze this *and* the source at +0x18" — so a
   table reopened weeks later documents itself. The `notes` field was already on

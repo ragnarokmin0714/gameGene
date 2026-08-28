@@ -87,6 +87,7 @@ pub(super) static JA: Tr = Tr {
     find_narrow_hint: "この一致点の周辺にリザルトフィルタを設定し、値スキャンに切り替えます。",
     find_aob: "バイト列 (hex)",
     notes_hint: "メモ——これが何か、どう見つけたか",
+    ptr_partial: "部分的な結果——スキャンは完了前に中止された。",
 
     watch_title: "ウォッチポイント",
     watch_open: "ここに触れるものを探す",

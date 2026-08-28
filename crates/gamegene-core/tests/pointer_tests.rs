@@ -102,3 +102,36 @@ fn revalidate_against_an_unreachable_target_keeps_nothing() {
     // the closest guess.
     assert!(revalidate(&mem, &paths, BASE + 0x900).is_empty());
 }
+
+#[test]
+fn a_cancelled_scan_stops_and_returns_a_valid_partial() {
+    use gamegene_core::pointer::pointer_scan_cancellable;
+    use gamegene_core::scan::ScanControl;
+
+    let mem = MockMemory::new(BASE, 0x1000).with_module("game.exe", BASE);
+    mem.poke(BASE + 0x10, &(BASE + 0x100).to_le_bytes());
+    let target = BASE + 0x120;
+
+    // Cancelled before it starts: the sweep bails, so no records, no paths —
+    // and crucially not a hang.
+    let control = ScanControl::new();
+    control.request_cancel();
+    let (paths, _truncated) =
+        pointer_scan_cancellable(&mem, target, PointerScanOptions::default(), &control);
+    assert!(
+        paths.is_empty(),
+        "a scan cancelled before it ran should find nothing"
+    );
+
+    // A fresh control runs to completion and every result still resolves —
+    // the cancel path did not corrupt the normal one.
+    let control = ScanControl::new();
+    let (paths, _) =
+        pointer_scan_cancellable(&mem, target, PointerScanOptions::default(), &control);
+    assert!(!paths.is_empty(), "an uncancelled scan finds the chain");
+    assert!(paths.iter().all(|p| p.resolve(&mem) == Some(target)));
+    // Progress was reported against a known total (the swept bytes).
+    let (done, total) = control.progress();
+    assert!(total > 0, "the sweep set a progress total");
+    assert!(done <= total);
+}

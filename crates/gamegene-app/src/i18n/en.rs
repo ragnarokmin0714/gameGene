@@ -87,6 +87,7 @@ pub(super) static EN: Tr = Tr {
     find_narrow_hint: "Set the results filter to a window around this hit and switch to the value scan.",
     find_aob: "Bytes (hex)",
     notes_hint: "note — what this is, how it was found",
+    ptr_partial: "Partial results — the scan was cancelled before it finished.",
 
     watch_title: "Watchpoints",
     watch_open: "Find what accesses this",

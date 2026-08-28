@@ -321,7 +321,7 @@ impl GameGeneApp {
     /// the run they were found in — so "pinned" promised something it had no
     /// evidence for. The candidates now go to a window where restarts can
     /// eliminate the lucky ones.
-    fn pin_entry(&mut self, id: u64) {
+    pub(super) fn pin_entry(&mut self, id: u64) {
         let Some(src) = self.source.as_deref() else {
             self.status = "Attach to a process first.".into();
             return;
@@ -333,29 +333,60 @@ impl GameGeneApp {
             self.status = "Could not resolve the entry's address.".into();
             return;
         };
+        // The sweep is seconds on a large game, so it runs on a worker thread
+        // (see PointerJob); the window opens immediately with a progress bar,
+        // and `poll_pointer_job` installs the results when it finishes.
+        let Some(source) = self.source.clone() else {
+            self.status = "Attach to a process first.".into();
+            return;
+        };
         self.status = format!("Scanning for pointer paths to {addr:#x}…");
-        let (paths, truncated) = pointer_scan_with(src, addr, PointerScanOptions::default());
-        // "No path exists" and "no path within the part we could hold" are
-        // different answers, and only one of them means stop trying.
-        let note = if truncated {
+        self.ptr.paths.clear();
+        self.ptr.initial = 0;
+        self.ptr.partial = false;
+        self.ptr.entry = Some(id);
+        self.ptr.target_input = format!("{addr:X}");
+        self.ptr.show = true;
+        self.ptr.job = Some(pointer_job::PointerJob::start(source, addr));
+    }
+
+    /// Collect a finished pointer scan (if any) and install its results. Called
+    /// once per frame from the window.
+    fn poll_pointer_job(&mut self, ctx: &egui::Context) {
+        // A running scan needs the UI to keep painting so the bar advances even
+        // without mouse movement.
+        if self.ptr.job.is_some() {
+            ctx.request_repaint();
+        }
+        let Some(job) = &mut self.ptr.job else { return };
+        let Some(done) = job.poll() else { return };
+        self.ptr.job = None;
+
+        let note = if done.truncated {
             " (pointer collection hit its limit — results may be incomplete)"
         } else {
             ""
         };
-        if paths.is_empty() {
-            self.status =
-                format!("No pointer path found (try again or keep the raw address){note}");
-            return;
-        }
-        self.status = format!(
-            "{} candidate path(s) — narrow them across restarts{note}",
-            paths.len()
-        );
-        self.ptr.initial = paths.len();
-        self.ptr.paths = paths;
-        self.ptr.entry = Some(id);
-        self.ptr.target_input = format!("{addr:X}");
-        self.ptr.show = true;
+        self.ptr.partial = done.cancelled;
+        self.ptr.initial = done.paths.len();
+        self.ptr.paths = done.paths;
+        self.status = if self.ptr.paths.is_empty() {
+            if done.cancelled {
+                "Pointer scan cancelled.".into()
+            } else {
+                format!("No pointer path found (try again or keep the raw address){note}")
+            }
+        } else if done.cancelled {
+            format!(
+                "{} candidate path(s) so far — scan cancelled, results are partial{note}",
+                self.ptr.paths.len()
+            )
+        } else {
+            format!(
+                "{} candidate path(s) — narrow them across restarts{note}",
+                self.ptr.paths.len()
+            )
+        };
     }
 
     /// The pointer-path window: candidates for one entry, a revalidation pass
@@ -364,16 +395,53 @@ impl GameGeneApp {
         if !self.ptr.show {
             return;
         }
+        self.poll_pointer_job(ctx);
         let tr = self.tr();
         let mut open = true;
         let mut do_revalidate = false;
         let mut adopt = None;
+        let mut cancel = false;
+        let scanning = self.ptr.job.is_some();
         egui::Window::new(tr.ptr_title)
             .open(&mut open)
             .resizable(true)
             .default_width(560.0)
             .show(ctx, |ui| {
                 ui.label(RichText::new(tr.ptr_hint).weak());
+
+                if scanning {
+                    // The scan owns the window while it runs: a determinate bar
+                    // over the swept fraction, and a cancel that yields the
+                    // partial-but-valid results found so far.
+                    let frac = self.ptr.job.as_ref().and_then(|j| j.fraction());
+                    let mut bar = egui::ProgressBar::new(frac.unwrap_or(0.0)).show_percentage();
+                    if frac.is_none() {
+                        bar = bar.animate(true);
+                    }
+                    ui.add(bar);
+                    let cancelling = self.ptr.job.as_ref().is_some_and(|j| j.is_cancelling());
+                    ui.add_enabled_ui(!cancelling, |ui| {
+                        if ui.button(tr.cancel_scan).clicked() {
+                            cancel = true;
+                        }
+                    });
+                    ui.label(RichText::new(tr.scanning).weak());
+                    if let Some(job) = &mut self.ptr.job {
+                        if cancel {
+                            job.request_cancel();
+                        }
+                    }
+                    // Nothing else is meaningful mid-scan; end the window body.
+                    return;
+                }
+
+                if self.ptr.partial {
+                    ui.label(
+                        RichText::new(tr.ptr_partial)
+                            .weak()
+                            .color(ui.visuals().warn_fg_color),
+                    );
+                }
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(format!(
                         "{} / {}",

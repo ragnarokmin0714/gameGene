@@ -13,6 +13,7 @@
 
 use crate::constants::{MAX_POINTER_RECORDS, POINTER_SIZE, SCAN_CHUNK_SIZE};
 use crate::process::{MemorySource, ModuleInfo};
+use crate::scan::ScanControl;
 use crate::table::Locator;
 use std::collections::HashSet;
 
@@ -61,12 +62,30 @@ pub fn pointer_scan_with(
     target: u64,
     opts: PointerScanOptions,
 ) -> (Vec<Locator>, bool) {
+    pointer_scan_cancellable(source, target, opts, &ScanControl::new())
+}
+
+/// [`pointer_scan_with`], driven by a [`ScanControl`] so a large target can run
+/// on a background thread with a progress bar and a cancel button.
+///
+/// The sweep that collects pointer-shaped words is the slow phase (it reads the
+/// whole address space, like a value scan), so that is where `control` reports
+/// progress and checks for cancellation; the backward search checks the flag
+/// too so a deep recursion stops promptly. A cancelled scan returns whatever it
+/// had found so far — the results are validated chains, so a partial list is
+/// still correct, just not exhaustive.
+pub fn pointer_scan_cancellable(
+    source: &dyn MemorySource,
+    target: u64,
+    opts: PointerScanOptions,
+    control: &ScanControl,
+) -> (Vec<Locator>, bool) {
     let modules = source.modules();
     if modules.is_empty() {
         return (Vec::new(), false);
     }
-    let (records, truncated) = collect_pointers(source);
-    if records.is_empty() {
+    let (records, truncated) = collect_pointers(source, control);
+    if records.is_empty() || control.is_cancelled() {
         return (Vec::new(), truncated);
     }
 
@@ -78,6 +97,7 @@ pub fn pointer_scan_with(
         target,
         results: Vec::new(),
         visited: HashSet::new(),
+        control,
     };
     let mut offsets = Vec::new();
     ctx.search(target, &mut offsets, 0);
@@ -113,13 +133,17 @@ struct Ctx<'a> {
     target: u64,
     results: Vec<Locator>,
     visited: HashSet<u64>,
+    control: &'a ScanControl,
 }
 
 impl Ctx<'_> {
     /// Search backward for a chain that reaches `goal`. `offsets` holds the
     /// offsets discovered so far, in base→target order.
     fn search(&mut self, goal: u64, offsets: &mut Vec<i64>, depth: usize) {
-        if self.results.len() >= self.opts.max_results || depth >= self.opts.max_depth {
+        if self.results.len() >= self.opts.max_results
+            || depth >= self.opts.max_depth
+            || self.control.is_cancelled()
+        {
             return;
         }
         // Records whose value V satisfies goal - V in [0, max_offset].
@@ -161,8 +185,10 @@ impl Ctx<'_> {
 ///
 /// Stops at [`MAX_POINTER_RECORDS`] and says so, rather than growing until the
 /// process runs out of memory.
-fn collect_pointers(source: &dyn MemorySource) -> (Vec<(u64, u64)>, bool) {
+fn collect_pointers(source: &dyn MemorySource, control: &ScanControl) -> (Vec<(u64, u64)>, bool) {
     let regions = source.regions();
+    // The whole sweep is the progress denominator, like a value scan's.
+    control.set_total(regions.iter().map(|r| r.size).sum());
     let mut ranges: Vec<(u64, u64)> = regions
         .iter()
         .map(|r| (r.base, r.base.saturating_add(r.size)))
@@ -176,20 +202,30 @@ fn collect_pointers(source: &dyn MemorySource) -> (Vec<(u64, u64)>, bool) {
     let mut records = Vec::new();
     let mut buf = vec![0u8; SCAN_CHUNK_SIZE];
     for region in &regions {
+        if control.is_cancelled() {
+            records.sort_by_key(|(v, _)| *v);
+            return (records, false);
+        }
         let mut offset = 0u64;
         while offset < region.size {
+            if control.is_cancelled() {
+                records.sort_by_key(|(v, _)| *v);
+                return (records, false);
+            }
             let want = ((region.size - offset) as usize).min(SCAN_CHUNK_SIZE);
             let read_addr = region.base + offset;
             let got = match source.read(read_addr, &mut buf[..want]) {
                 Ok(n) => n,
                 Err(_) => {
                     offset += want as u64;
+                    control.add_scanned(want as u64);
                     continue;
                 }
             };
             if got < POINTER_SIZE {
                 if got == 0 {
                     offset += want as u64;
+                    control.add_scanned(want as u64);
                     continue;
                 }
                 break;
@@ -211,6 +247,7 @@ fn collect_pointers(source: &dyn MemorySource) -> (Vec<(u64, u64)>, bool) {
                 i += POINTER_SIZE;
             }
             offset += got as u64;
+            control.add_scanned(got as u64);
         }
     }
     records.sort_by_key(|(v, _)| *v);

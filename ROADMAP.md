@@ -27,10 +27,6 @@ workflow**: candidates open in a window, each restart drops the ones that no
 longer reach the value's new address, and a survivor becomes the entry's
 locator. Remaining:
 
-- **Run the scan on a background thread.** It is still synchronous, so a large
-  target freezes the UI with no progress and no cancel — more visible now that
-  pinning opens a window instead of finishing silently. The `ScanJob` /
-  `ScanControl` machinery the value and group scans use applies directly.
 - Persist a candidate list between sessions, so narrowing can span days rather
   than one sitting. Needs a decision on where it lives: a cheat table records
   *findings*, and a list that has not survived a restart yet is not one.

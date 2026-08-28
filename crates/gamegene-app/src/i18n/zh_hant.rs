@@ -87,6 +87,7 @@ pub(super) static ZH: Tr = Tr {
     find_narrow_hint: "把結果篩選設成這個命中點周圍的區間，並切到單值掃描。",
     find_aob: "位元組 (hex)",
     notes_hint: "備註——這是什麼、怎麼找到的",
+    ptr_partial: "部分結果——掃描在完成前被取消。",
 
     watch_title: "監視點",
     watch_open: "找出什麼存取了這裡",

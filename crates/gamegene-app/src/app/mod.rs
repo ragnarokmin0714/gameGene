@@ -9,7 +9,7 @@ use gamegene_core::find::{
 };
 use gamegene_core::group::{GroupHit, GroupQuery};
 use gamegene_core::hexview::{ascii_char, focus_on, interpret, selected_offset};
-use gamegene_core::pointer::{pointer_scan_with, revalidate, PointerScanOptions};
+use gamegene_core::pointer::revalidate;
 use gamegene_core::scan::{Compare, ResultFilter, ScanSession};
 use gamegene_core::structure::{dissect, infer_fields, Field, StrideOptions};
 use gamegene_core::table::{CheatTable, Locator, TableEntry};
@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 mod array;
 mod chrome;
 mod memview;
+mod pointer_job;
 mod process;
 mod scan;
 mod scan_job;
@@ -394,6 +395,11 @@ struct PointerPanel {
     /// Where the value lives in the *current* run — not where it lived when
     /// the paths were found.
     target_input: String,
+    /// The scan in flight, if one is running. Its results replace `paths` when
+    /// it finishes; while it runs the window shows a progress bar and cancel.
+    job: Option<pointer_job::PointerJob>,
+    /// Set when the last shown results came from a cancelled (partial) scan.
+    partial: bool,
 }
 
 /// Structure dissection and the bulk fill writer that operates on it.
@@ -908,6 +914,62 @@ mod tests {
         let _ = ctx.run(Default::default(), |ctx| app.scan_panel(ctx));
 
         assert!(app.scan.mode == ScanMode::Exact);
+    }
+
+    /// A pointer scan runs on a worker thread: the window opens at once, and
+    /// the results install when the sweep finishes. This drives the real panel
+    /// across frames — the install-on-complete path is a small state machine,
+    /// which is exactly where this crate's bugs have lived.
+    #[test]
+    fn a_pointer_scan_runs_async_and_installs_its_results() {
+        let ctx = egui::Context::default();
+        let mut app = GameGeneApp::with_context(&ctx);
+
+        // A module and a one-hop pointer: static BASE+0x10 -> BASE+0x100, and
+        // the target is *(that) + 0x20.
+        let mem = MockMemory::new(BASE, 0x1000).with_module("game.exe", BASE);
+        mem.poke(BASE + 0x10, &(BASE + 0x100).to_le_bytes());
+        let target = BASE + 0x120;
+        app.source = Some(Arc::new(mem));
+
+        let id = app.cheats.table.add(TableEntry {
+            id: 0,
+            label: "T".into(),
+            value_type: ValueType::I32,
+            locator: Locator::Absolute(target),
+            desired: None,
+            frozen: false,
+            notes: String::new(),
+        });
+
+        app.pin_entry(id);
+        assert!(app.ptr.show, "the window opens immediately");
+        assert!(
+            app.ptr.job.is_some(),
+            "the scan runs on a worker, not inline"
+        );
+
+        // Pump frames until the worker finishes and the panel installs results.
+        let mut installed = false;
+        for _ in 0..200 {
+            let _ = ctx.run(Default::default(), |ctx| app.pointer_window(ctx));
+            if app.ptr.job.is_none() {
+                installed = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(installed, "the async scan never completed");
+        assert!(!app.ptr.partial, "an uncancelled scan is not partial");
+        assert!(
+            !app.ptr.paths.is_empty(),
+            "the chain should have been found"
+        );
+        assert!(app
+            .ptr
+            .paths
+            .iter()
+            .all(|pth| pth.resolve(app.source.as_deref().unwrap()) == Some(target)));
     }
 
     /// The watchpoint window opens where it is aimed and paints without a
