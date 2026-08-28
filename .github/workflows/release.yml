@@ -52,7 +52,12 @@ jobs:
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev
 
       - name: Build release binary
-        run: cargo build --release -p gamegene-app
+        # Ship the watchpoint backend in the official binary. It is an
+        # off-by-default feature (its DebugActiveProcess/SetThreadContext API
+        # surface is a stronger AV signal), and the release is the build that
+        # opts in. On Linux the feature compiles to nothing — the platform
+        # module is `cfg(target_os = "windows")`.
+        run: cargo build --release -p gamegene-app --features watchpoints
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
