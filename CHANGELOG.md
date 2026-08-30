@@ -8,6 +8,27 @@ breaking changes).
 ## [Unreleased]
 
 ### Added
+- **Class and field names read out of a Mono/Unity assembly.** Structure
+  dissection could say "a record is 0x48 bytes wide and the number at +0x38
+  looks like an `Int32`"; for a Mono game the real answer is on disk.
+  `Assembly-CSharp.dll` is ECMA-335 metadata, and `gamegene-core::metadata`
+  now parses it into every type — namespace, nesting, attribute flags — with
+  its fields, each field's `FieldAttributes` and its raw signature blob. Static
+  and `const` fields are already distinguished from instance ones, because
+  neither occupies a slot in an object and both would skew a layout that
+  counted them.
+  - **Names only, so far.** Field *types* and instance *offsets* are not
+    decoded yet — that is the harder half (Mono's auto layout may reorder
+    fields, base-class fields come first, and generics cannot be laid out from
+    metadata alone) and it lands next. Nothing here guesses at a layout; a
+    signature is carried through verbatim for that pass to decode.
+  - **No new OS surface.** The parser is handed a byte buffer and never opens
+    a file, so it lives in `gamegene-core` under `unsafe_code = "forbid"` and
+    adds nothing to the antivirus picture — the reason the ROADMAP chose static
+    parsing over Cheat Engine's inject-and-ask-the-runtime approach. It is
+    tested against a synthetic assembly built byte by byte in the test, so the
+    whole reader is verified with no game, no display, and no vendor `.dll` in
+    the repository.
 - **The pointer scan runs on a background thread.** Pinning a value to hunt a
   pointer path swept the whole address space inline, freezing the window with
   no progress and no way out — worse since pinning started opening a window

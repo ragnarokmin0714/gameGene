@@ -46,6 +46,25 @@ never appears in memory in plain form, so no predicate finds it — but its key
 sits in the adjacent field, and knowing the layout hands you both. The principle
 generalizes: when the value is hidden, go after the structure.
 
+**The reader is in (Unreleased): names, not yet layout.**
+`gamegene-core::metadata` walks the PE container to the CLI metadata, parses the
+`#~` table stream, and returns every type — namespace, nesting, attribute flags
+— with its fields, their `FieldAttributes`, and their raw signature blobs. It is
+pure byte parsing over a caller-supplied buffer (no file is opened, so
+`gamegene-core` keeps its no-OS-calls property) and is tested against a
+synthetic assembly built in the test rather than a vendor `.dll`. Validated
+against a real Unity Mono game's `Assembly-CSharp.dll`: 791 types, nested types
+resolving as `Outer+Inner`.
+
+What is left is the half the "Sharp edges" below are about:
+
+- **Decode the field signature blob** into a type (`ELEMENT_TYPE_*`), so a
+  field can say `int` rather than carry four opaque bytes.
+- **Compute the instance layout** — the real difficulty, unchanged from what is
+  written below.
+- **Wire it into the dissection view**, and into the app: reading the `.dll`
+  off disk belongs in `gamegene-app`, not in core.
+
 ### Decision: static metadata, not injection
 
 Three ways to get this, and the choice matters enough to record:
@@ -81,6 +100,9 @@ code to run inside the game is out of scope, whatever it would buy.
 
 ### Sharp edges
 
+- **Static and `const` fields must not take a slot.** Already handled by the
+  reader: `FieldDef::is_instance` filters both out, since a `const` has no
+  storage at all and a static lives in the type, not the object.
 - **Field layout is the whole difficulty.** Mono's default is auto layout, which
   may reorder fields — declaration order from the metadata is not the memory
   order. Alignment, base-class fields coming first, `[StructLayout]` and

@@ -43,3 +43,37 @@ pub enum TableError {
     #[error("unsupported table format version {found} (this build understands {supported})")]
     Version { found: u32, supported: u32 },
 }
+
+/// Failures raised while parsing a managed assembly's CLI metadata.
+///
+/// Every variant is a *file* problem, never an OS one — this parser is handed a
+/// buffer and never opens anything itself.
+#[derive(Error, Debug, PartialEq, Eq)]
+pub enum MetaError {
+    #[error("file ends inside a structure it declares (needed {need} bytes at offset {at:#x})")]
+    Truncated { at: usize, need: usize },
+
+    #[error("not a PE file: missing the `MZ` / `PE\\0\\0` signatures")]
+    NotPe,
+
+    #[error("not a managed assembly: no CLI header (a native DLL carries no metadata)")]
+    NotManaged,
+
+    #[error("metadata root does not start with `BSJB`")]
+    BadMetadataRoot,
+
+    #[error("required metadata stream `{0}` is missing")]
+    MissingStream(&'static str),
+
+    #[error("edit-and-continue assembly (`#-` table stream); only compiled assemblies are read")]
+    Uncompressed,
+
+    #[error("rva {0:#x} falls outside every section")]
+    BadRva(u32),
+
+    #[error("table {table:#04x} has no row {row} (it has {rows})")]
+    NoSuchRow { table: u8, row: u32, rows: u32 },
+
+    #[error("table {table:#04x} has no column {col}")]
+    NoSuchColumn { table: u8, col: usize },
+}
