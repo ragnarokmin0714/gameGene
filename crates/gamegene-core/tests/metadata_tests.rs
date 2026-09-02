@@ -6,8 +6,8 @@
 //! exercise the exact edges that matter — an empty field range, a nested type,
 //! a static field — which an arbitrary real assembly may or may not contain.
 
-use gamegene_core::metadata;
-use gamegene_core::MetaError;
+use gamegene_core::metadata::{self, layout};
+use gamegene_core::{LayoutError, MetaError, SigType, TypeLink};
 
 // String heap offsets in the fixture, named so the assertions read.
 const S_EMPTY: u32 = 0;
@@ -17,6 +17,15 @@ const S_GOLD: u32 = 13; // "gold"
 const S_HP: u32 = 18; // "hp"
 const S_INNER: u32 = 21; // "Inner"
 const S_VALUE: u32 = 27; // "value"
+const S_SYSTEM: u32 = 33; // "System"
+const S_OBJECT: u32 = 40; // "Object"
+const S_VALUETYPE: u32 = 47; // "ValueType"
+
+/// `TypeDefOrRef` coded indexes: two tag bits (0 = TypeDef, 1 = TypeRef) under
+/// the row number.
+const EXT_OBJECT: u16 = (1 << 2) | 1; // TypeRef row 1: System.Object
+const EXT_VALUETYPE: u16 = (2 << 2) | 1; // TypeRef row 2: System.ValueType
+const DEF_GAME: u16 = 1 << 2; // TypeDef row 1: Game
 
 /// `FieldAttributes`: public, and public|static.
 const F_PUBLIC: u16 = 0x0006;
@@ -49,31 +58,41 @@ fn table_stream() -> Vec<u8> {
     t.push(0); // HeapSizes: every heap index is 2 bytes wide
     t.push(1); // Reserved
 
-    // Valid: TypeDef (0x02), Field (0x04), NestedClass (0x29).
-    let valid: u64 = (1 << 0x02) | (1 << 0x04) | (1 << 0x29);
+    // Valid: TypeRef (0x01), TypeDef (0x02), Field (0x04), NestedClass (0x29).
+    let valid: u64 = (1 << 0x01) | (1 << 0x02) | (1 << 0x04) | (1 << 0x29);
     push_u32(&mut t, valid as u32);
     push_u32(&mut t, (valid >> 32) as u32);
     push_u32(&mut t, 0); // Sorted lo
     push_u32(&mut t, 0); // Sorted hi
 
     // Row counts, ascending by table number.
+    push_u32(&mut t, 2); // TypeRef
     push_u32(&mut t, 3); // TypeDef
     push_u32(&mut t, 4); // Field
     push_u32(&mut t, 1); // NestedClass
 
+    // --- TypeRef: ResolutionScope(coded) Name(str) Namespace(str)
+    // The bases that live in another assembly. `System.Object` and
+    // `System.ValueType` are what separate a class from a struct.
+    for name in [S_OBJECT, S_VALUETYPE] {
+        push_u16(&mut t, 0); // ResolutionScope: unused here
+        push_u16(&mut t, name as u16);
+        push_u16(&mut t, S_SYSTEM as u16);
+    }
+
     // --- TypeDef: Flags(u32) Name(str) Namespace(str) Extends(coded)
     //              FieldList(idx) MethodList(idx)
-    let mut typedef = |flags: u32, name: u32, ns: u32, first_field: u16| {
+    let mut typedef = |flags: u32, name: u32, ns: u32, extends: u16, first_field: u16| {
         push_u32(&mut t, flags);
         push_u16(&mut t, name as u16);
         push_u16(&mut t, ns as u16);
-        push_u16(&mut t, 0); // Extends: none
+        push_u16(&mut t, extends);
         push_u16(&mut t, first_field);
         push_u16(&mut t, 1); // MethodList, unused here
     };
-    typedef(0x0010_0001, S_GAME, S_EMPTY, 1); // no fields: start == next start
-    typedef(0x0010_0001, S_PLAYER, S_GAME, 1); // gold, hp
-    typedef(0x0010_2002, S_INNER, S_EMPTY, 3); // value, and a const
+    typedef(0x0010_0001, S_GAME, S_EMPTY, EXT_OBJECT, 1); // no fields: start == next start
+    typedef(0x0010_0001, S_PLAYER, S_GAME, DEF_GAME, 1); // gold, hp; extends Game
+    typedef(0x0010_2002, S_INNER, S_EMPTY, EXT_VALUETYPE, 3); // a struct: value, and a const
 
     // --- Field: Flags(u16) Name(str) Signature(blob)
     let mut field = |flags: u16, name: u32, sig: u16| {
@@ -94,8 +113,9 @@ fn table_stream() -> Vec<u8> {
 
 /// Assemble a complete, parseable PE image around the tables above.
 fn fixture() -> Vec<u8> {
-    let strings: &[u8] = b"\0Game\0Player\0gold\0hp\0Inner\0value\0";
-    // Blob index 0 is the empty blob; index 1 is a 2-byte signature.
+    let strings: &[u8] = b"\0Game\0Player\0gold\0hp\0Inner\0value\0System\0Object\0ValueType\0";
+    // Blob index 0 is the empty blob; index 1 is a 2-byte field signature
+    // (FIELD, ELEMENT_TYPE_I4) — every field in the fixture is an `int`.
     let blob: &[u8] = &[0x00, 0x02, 0x06, 0x08];
     let tables = table_stream();
 
@@ -294,4 +314,69 @@ fn a_corrupt_metadata_root_is_named_as_such() {
     let meta_at = 0x300;
     img[meta_at] = b'X';
     assert_eq!(metadata::parse(&img), Err(MetaError::BadMetadataRoot));
+}
+
+#[test]
+fn a_base_class_is_resolved_whether_it_is_local_or_external() {
+    let asm = metadata::parse(&fixture()).unwrap();
+    assert_eq!(
+        asm.types[0].extends,
+        Some(TypeLink::External("System.Object".into())),
+        "a base from another assembly survives as its name"
+    );
+    assert_eq!(
+        asm.types[1].extends,
+        Some(TypeLink::Def(0)),
+        "a base declared here is an index, so its fields can be walked"
+    );
+    // Extending `System.ValueType` is the only thing that marks a struct.
+    assert!(asm.types[2].is_value_type());
+    assert!(!asm.types[1].is_value_type());
+}
+
+#[test]
+fn field_types_are_decoded_at_parse_time() {
+    let asm = metadata::parse(&fixture()).unwrap();
+    let gold = &asm.find("Game.Player").unwrap().fields[0];
+    assert_eq!(gold.ty, Some(SigType::I4));
+    assert_eq!(asm.describe(gold.ty.as_ref().unwrap()), "int");
+}
+
+#[test]
+fn the_path_from_bytes_to_offsets_runs_end_to_end() {
+    // Every other layout test builds an `Assembly` by hand; this one is the
+    // proof that what `parse` produces is actually what the layout pass needs.
+    let asm = metadata::parse(&fixture()).unwrap();
+
+    let player = layout::of(&asm, 1).unwrap();
+    assert_eq!(
+        player.base_size, 16,
+        "`Game` adds no fields, so only the object header precedes `gold`"
+    );
+    let names: Vec<_> = player
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f.offset))
+        .collect();
+    assert_eq!(names, [("gold", 16)], "the static `hp` takes no slot");
+    assert_eq!(player.size, 20);
+
+    // The struct has no header, and its `const` is not a field of it.
+    let inner = layout::of(&asm, 2).unwrap();
+    assert_eq!(inner.base_size, 0);
+    assert_eq!(inner.size, 4);
+    assert_eq!(inner.fields.len(), 1);
+    assert_eq!(inner.field_at(0).unwrap().name, "value");
+}
+
+#[test]
+fn an_interface_parsed_from_the_image_is_still_refused_a_layout() {
+    // 0x2002 in the fixture's third type is `interface | nested public`; the
+    // layout pass has to see the flag through the whole pipeline.
+    let mut asm = metadata::parse(&fixture()).unwrap();
+    asm.types[2].flags |= 0x0000_0020;
+    assert_eq!(
+        layout::of(&asm, 2),
+        Err(LayoutError::Interface("Game.Player+Inner".into()))
+    );
 }

@@ -76,4 +76,45 @@ pub enum MetaError {
 
     #[error("table {table:#04x} has no column {col}")]
     NoSuchColumn { table: u8, col: usize },
+
+    #[error("signature uses element type {0:#04x}, which this reader does not decode")]
+    BadSignature(u8),
+
+    #[error("blob is not a field signature (calling convention {0:#04x})")]
+    NotFieldSig(u8),
+}
+
+/// Reasons a type's instance layout cannot be computed from metadata alone.
+///
+/// Every variant is a **refusal, not a failure**: the offsets exist, but this
+/// assembly does not contain what it takes to derive them. Saying so is the
+/// point — a layout view that guessed would put confident wrong offsets in
+/// front of a user who has no way to check them.
+#[derive(Error, Debug, PartialEq, Eq, Clone)]
+pub enum LayoutError {
+    #[error("`{0}` is generic: a type argument has no size until it is instantiated")]
+    Generic(String),
+
+    #[error(
+        "base class `{0}` comes from another assembly, so its fields (and their size) are unknown"
+    )]
+    UnknownBase(String),
+
+    #[error("field `{field}` is a `{ty}` from another assembly, so its size is unknown")]
+    UnknownFieldType { field: String, ty: String },
+
+    #[error("field `{0}` has a signature this reader cannot decode")]
+    Undecodable(String),
+
+    #[error("`{0}` is declared with explicit layout but has no offset for field `{1}`")]
+    MissingOffset(String, String),
+
+    #[error("`{0}` contains itself, directly or through another value type")]
+    Cycle(String),
+
+    #[error("`{0}` is an interface and has no instance layout")]
+    Interface(String),
+
+    #[error("no type with index {0} in this assembly")]
+    NoSuchType(usize),
 }

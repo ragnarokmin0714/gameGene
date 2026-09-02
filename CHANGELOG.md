@@ -8,27 +8,51 @@ breaking changes).
 ## [Unreleased]
 
 ### Added
-- **Class and field names read out of a Mono/Unity assembly.** Structure
-  dissection could say "a record is 0x48 bytes wide and the number at +0x38
-  looks like an `Int32`"; for a Mono game the real answer is on disk.
-  `Assembly-CSharp.dll` is ECMA-335 metadata, and `gamegene-core::metadata`
-  now parses it into every type — namespace, nesting, attribute flags — with
-  its fields, each field's `FieldAttributes` and its raw signature blob. Static
-  and `const` fields are already distinguished from instance ones, because
-  neither occupies a slot in an object and both would skew a layout that
-  counted them.
-  - **Names only, so far.** Field *types* and instance *offsets* are not
-    decoded yet — that is the harder half (Mono's auto layout may reorder
-    fields, base-class fields come first, and generics cannot be laid out from
-    metadata alone) and it lands next. Nothing here guesses at a layout; a
-    signature is carried through verbatim for that pass to decode.
+- **Class and field names — and their memory offsets — read out of a Mono/Unity
+  assembly.** Structure dissection could say "a record is 0x48 bytes wide and
+  the number at +0x38 looks like an `Int32`"; for a Mono game the real answer is
+  on disk. `Assembly-CSharp.dll` is ECMA-335 metadata, and
+  `gamegene-core::metadata` now parses it into every type — namespace, nesting,
+  base class, attribute flags — with its fields, their `FieldAttributes`,
+  their decoded types, and where each one sits in an instance. "Field at +0x38,
+  looks like Int32" becomes `RPGStats.LevelData.HP_TOTAL : int` at `+0x1c`.
+  - **Field types.** Each field's signature blob is decoded into a type, which
+    is what makes a size possible at all. The distinction that matters is that
+    a `string`, a class, an array or a delegate field holds a *reference* —
+    eight bytes, wherever the data itself lives — while a struct or enum is
+    stored inline and is as wide as its own layout. Getting that backwards
+    would not misreport one field, it would shift every field after it.
+  - **Instance layout.** The offsets are computed the way the Mono runtime
+    computes them: the object header a class instance starts with, base-class
+    fields ahead of derived ones (so the whole base chain has to resolve before
+    any offset is known), each field aligned to its own width,
+    `[StructLayout]`'s packing, declared size and explicit `[FieldOffset]`s
+    honoured, and `static` / `const` fields taking no slot. Value types get
+    struct-relative offsets and no header. Against a real game's assembly, 531
+    of 791 types lay out.
+  - **The one rule the assembly does not settle** is Mono's GC-aware auto
+    layout, which groups the fields the collector traces ahead of the rest.
+    Whether it is active is a property of the runtime build, not of the file,
+    so it is an option (`LayoutOptions::reference_first`) rather than a guess:
+    the default is declaration order. The two agree except where a type mixes
+    references with primitives, and the way to settle it on a given game is the
+    check this feature always required — dissect a struct with one field whose
+    address a scan already found, and see which order predicts it.
+  - **What cannot be derived is refused, never guessed.** A generic type, a
+    base class or struct field from another assembly, an undecodable
+    signature: each is a named error saying which type is missing, not a
+    plausible-looking wrong offset the user has no way to check. The 260 types
+    that do not lay out in that real assembly are almost all `MonoBehaviour`
+    subclasses, whose base lives in `UnityEngine.CoreModule.dll` — a companion
+    assembly the reader does not read yet, not an error in the reader.
   - **No new OS surface.** The parser is handed a byte buffer and never opens
     a file, so it lives in `gamegene-core` under `unsafe_code = "forbid"` and
     adds nothing to the antivirus picture — the reason the ROADMAP chose static
     parsing over Cheat Engine's inject-and-ask-the-runtime approach. It is
-    tested against a synthetic assembly built byte by byte in the test, so the
-    whole reader is verified with no game, no display, and no vendor `.dll` in
-    the repository.
+    tested against a synthetic assembly built byte by byte in the test, and the
+    layout rules against assemblies built directly in the test, so the whole
+    reader is verified with no game, no display, and no vendor `.dll` in the
+    repository.
 - **The pointer scan runs on a background thread.** Pinning a value to hunt a
   pointer path swept the whole address space inline, freezing the window with
   no progress and no way out — worse since pinning started opening a window

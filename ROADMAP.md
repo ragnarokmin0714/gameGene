@@ -46,24 +46,45 @@ never appears in memory in plain form, so no predicate finds it — but its key
 sits in the adjacent field, and knowing the layout hands you both. The principle
 generalizes: when the value is hidden, go after the structure.
 
-**The reader is in (Unreleased): names, not yet layout.**
+**The reader is in (Unreleased): names, types, and offsets.**
 `gamegene-core::metadata` walks the PE container to the CLI metadata, parses the
-`#~` table stream, and returns every type — namespace, nesting, attribute flags
-— with its fields, their `FieldAttributes`, and their raw signature blobs. It is
-pure byte parsing over a caller-supplied buffer (no file is opened, so
-`gamegene-core` keeps its no-OS-calls property) and is tested against a
-synthetic assembly built in the test rather than a vendor `.dll`. Validated
-against a real Unity Mono game's `Assembly-CSharp.dll`: 791 types, nested types
-resolving as `Outer+Inner`.
+`#~` table stream, decodes each field's signature, and computes the instance
+layout Mono would produce — object header, base-class fields first, per-field
+alignment, `[StructLayout]` packing / size / explicit offsets, `static` and
+`const` taking no slot. It is pure byte parsing over a caller-supplied buffer
+(no file is opened, so `gamegene-core` keeps its no-OS-calls property), tested
+against a synthetic assembly built in the test rather than a vendor `.dll`.
+Validated against a real Unity Mono game's `Assembly-CSharp.dll`: 791 types,
+4684 fields, **531 types laid out**.
 
-What is left is the half the "Sharp edges" below are about:
+What is left:
 
-- **Decode the field signature blob** into a type (`ELEMENT_TYPE_*`), so a
-  field can say `int` rather than carry four opaque bytes.
-- **Compute the instance layout** — the real difficulty, unchanged from what is
-  written below.
-- **Wire it into the dissection view**, and into the app: reading the `.dll`
-  off disk belongs in `gamegene-app`, not in core.
+- **Companion assemblies — the biggest single win left.** 244 of the 260 types
+  that do not lay out are `MonoBehaviour` subclasses: their base chain runs into
+  `UnityEngine.CoreModule.dll`, so their own fields' offsets are unknown. The
+  parser can already read that file; what is missing is resolving a base across
+  more than one assembly. Nothing else about the design changes.
+- **Wire it into the dissection view**, and into the app: reading the `.dll` off
+  disk belongs in `gamegene-app`, not in core.
+- **Generics** are still refused by name, per the sharp edge below.
+
+### Sharp edge that stays open: which auto layout
+
+Mono's default is auto layout, and its *GC-aware* variant groups the fields the
+collector traces ahead of the rest so a collection scans fewer words. Whether
+that variant is active is a property of the **runtime build**, not of the
+assembly — nothing in the file records which one laid the object out. So the
+reader does not pick: `LayoutOptions::reference_first` defaults to declaration
+order and can be flipped to the grouped form.
+
+The two orders agree for every type whose fields are all references or all
+primitives, and disagree exactly where a type mixes them (in the validated
+assembly, `RPGStats+StatModifier` puts its `float` at `+0x20` under one and
+`+0x30` under the other). **Settle it empirically, once per game**: scan for a
+value that is one field of such a struct, then see which order predicts the
+address the scan found. That is the same "verify against a known value before
+trusting the view" check this section already called for; it is now also the
+answer to a specific question rather than general caution.
 
 ### Decision: static metadata, not injection
 
@@ -100,23 +121,25 @@ code to run inside the game is out of scope, whatever it would buy.
 
 ### Sharp edges
 
-- **Static and `const` fields must not take a slot.** Already handled by the
-  reader: `FieldDef::is_instance` filters both out, since a `const` has no
-  storage at all and a static lives in the type, not the object.
-- **Field layout is the whole difficulty.** Mono's default is auto layout, which
-  may reorder fields — declaration order from the metadata is not the memory
-  order. Alignment, base-class fields coming first, `[StructLayout]` and
-  `[FieldOffset]` overrides, and reference fields being pointer-sized all have to
-  be reproduced exactly; one wrong offset skews the whole record.
+- **Static and `const` fields must not take a slot** — handled:
+  `FieldDef::is_instance` filters both out, since a `const` has no storage at
+  all and a static lives in the type, not the object. A static's *own* address
+  is the prize (see below) and is a separate lookup, not an offset.
+- **Field layout** — done, and the rules it reproduces are listed above. The one
+  part metadata cannot settle has its own section.
 - **Generics** instantiate per type argument and cannot be laid out from the
-  metadata alone. Skipping generic classes in v1 is fine and should be explicit
-  in the UI, not a silent wrong answer.
+  metadata alone. The reader refuses them by name (`LayoutError::Generic`); the
+  UI must show that refusal rather than omit the type silently, so the user
+  knows the answer is missing rather than absent.
 - **IL2CPP is a separate, easier path**: offsets are baked into
   `global-metadata.dat` plus the binary, so no layout rules to reproduce. Worth
   supporting, but as its own reader — not by pretending the two are one format.
-- Verify against a known value before trusting the view: dissect a struct where
-  one field's value is already known from a scan, and check it lands where the
-  layout predicts.
+- **Static field addresses are the payoff and are still not implemented.** A
+  static has one process-wide address that survives a restart, so
+  `RPGStats.Instance → dbManager → …` would need no pointer scan and no
+  watchpoints. The layout pass deliberately gives statics no offset; finding
+  where Mono put the type's static storage is its own problem, and the honest
+  first version is to anchor it with the scanner like anything else.
 
 ## Watchpoints — "find what accesses this address" (flagship)
 

@@ -21,11 +21,13 @@ pub mod table;
 pub mod value;
 pub mod watch;
 
-pub use error::{MemError, MetaError, ScanError, TableError};
+pub use error::{LayoutError, MemError, MetaError, ScanError, TableError};
 pub use fill::{plan_fixed, plan_increment, MAX_FILL};
 pub use find::{find_pattern, parse_aob, text_pattern, Pattern, TextEncoding};
 pub use group::group_scan;
-pub use metadata::{Assembly, FieldDef, TypeDef};
+pub use metadata::layout::{FieldSlot, Layout, LayoutOptions};
+pub use metadata::sig::SigType;
+pub use metadata::{Assembly, FieldDef, LayoutKind, TypeDef, TypeLink};
 pub use pointer::{pointer_scan, pointer_scan_cancellable, PointerScanOptions};
 pub use process::{read_prefix, MemoryRegion, MemorySource, ModuleInfo};
 pub use scan::{Compare, Match, ResultFilter, ScanControl, ScanSession};

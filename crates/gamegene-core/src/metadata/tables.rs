@@ -26,7 +26,10 @@ pub const FIELD: u8 = 0x04;
 pub const METHOD_PTR: u8 = 0x05;
 pub const METHOD_DEF: u8 = 0x06;
 pub const PARAM: u8 = 0x08;
+pub const CLASS_LAYOUT: u8 = 0x0F;
+pub const FIELD_LAYOUT: u8 = 0x10;
 pub const NESTED_CLASS: u8 = 0x29;
+pub const GENERIC_PARAM: u8 = 0x2A;
 
 /// The number of table slots the `Valid` bitmask can describe.
 const TABLE_COUNT: usize = 64;
