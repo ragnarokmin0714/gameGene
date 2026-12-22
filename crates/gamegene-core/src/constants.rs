@@ -58,6 +58,10 @@ pub const MAX_POINTER_RECORDS: usize = 8_000_000;
 /// How often (milliseconds) frozen table entries are re-written to memory.
 pub const FREEZE_INTERVAL_MS: u64 = 100;
 
+/// How often (milliseconds) an idle window is drawn again, which is how often
+/// the live values in it are re-read.
+pub const REFRESH_INTERVAL_MS: u64 = 100;
+
 /// How many "unchanged" narrowing passes the drop-fluctuating-values filter
 /// runs, and how long it waits between them. Sampling the candidates across
 /// several instants (rather than the two a single "unchanged" scan compares)

@@ -2,7 +2,7 @@
 //! cheat table of found values.
 
 use eframe::egui::{self, Key, RichText};
-use gamegene_core::constants::{APP_NAME, FREEZE_INTERVAL_MS, SETTLE_INTERVAL_MS, SETTLE_PASSES};
+use gamegene_core::constants::{APP_NAME, REFRESH_INTERVAL_MS, SETTLE_INTERVAL_MS, SETTLE_PASSES};
 use gamegene_core::fill::{plan_fixed, plan_increment};
 use gamegene_core::find::{
     find_pattern, parse_aob, preview, text_pattern, Pattern, PreviewStyle, TextEncoding,
@@ -18,6 +18,7 @@ use gamegene_core::{read_prefix, MemorySource};
 use gamegene_platform::{
     attach, foreground_process, list_processes, pref_store, ProcessInfo, BACKEND_NAME,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,6 +30,7 @@ use serde::{Deserialize, Serialize};
 
 mod array;
 mod chrome;
+mod freezer;
 mod memview;
 mod pointer_job;
 mod prefs;
@@ -349,6 +351,12 @@ struct Attach {
     name: String,
     /// Raw process name, for defaulting the saved table's file name.
     game: String,
+    /// The attached process. Not `selected_pid`, which is only the highlighted
+    /// row and moves with a click.
+    pid: Option<u32>,
+    /// Pid and name of the last process attached to, kept after detaching: it
+    /// is what the table's addresses belong to.
+    last: Option<(u32, String)>,
     selected_pid: Option<u32>,
     /// Last foreground process that wasn't ourselves — the "detect game" target.
     last_foreground: Option<ProcessInfo>,
@@ -365,6 +373,12 @@ struct Cheats {
     /// into an entry.
     pending_add: Option<(u64, ValueType)>,
     pending_label: String,
+    /// What is being typed in the set-value boxes, by entry id, until it is
+    /// finished and valid. See `table::value_box`.
+    editing: HashMap<u64, String>,
+    /// A loaded table, and the file it came from, waiting for the user to agree
+    /// to losing the one on screen.
+    pending_load: Option<(CheatTable, String)>,
 }
 
 /// The group-scan tab: several values that must sit close together.
@@ -459,6 +473,8 @@ impl Default for DissectPanel {
 pub struct GameGeneApp {
     /// The attached process. App-wide on purpose: every panel reads through it.
     source: Option<Arc<dyn MemorySource>>,
+    /// Keeps frozen values written, on its own thread.
+    freezer: freezer::Freezer,
     /// Which scan tab is showing.
     scan_tab: ScanTab,
 
@@ -489,7 +505,6 @@ pub struct GameGeneApp {
     /// Action whose shortcut is being re-bound (waiting for a key press).
     capturing: Option<Action>,
     status: String,
-    last_freeze: Instant,
     started: Instant,
 }
 
@@ -535,6 +550,7 @@ impl GameGeneApp {
             types: types::TypesPanel::default(),
             prefs: prefs::PrefsPanel::new(pref_store(), eframe::storage_dir(APP_NAME)),
             source: None,
+            freezer: freezer::Freezer::default(),
             scan_tab: ScanTab::default(),
             theme: saved.theme,
             applied_theme: None,
@@ -545,7 +561,6 @@ impl GameGeneApp {
             show_settings: false,
             capturing: None,
             status: format!("Ready — {BACKEND_NAME}"),
-            last_freeze: Instant::now(),
             started: Instant::now(),
         }
     }
@@ -581,18 +596,9 @@ impl eframe::App for GameGeneApp {
             }
         }
 
-        // Enforce frozen entries on a fixed cadence.
-        if let Some(src) = self.source.as_deref() {
-            if self.cheats.table.entries.iter().any(|e| e.frozen)
-                && self.last_freeze.elapsed() >= Duration::from_millis(FREEZE_INTERVAL_MS)
-            {
-                self.cheats.table.tick_frozen(src);
-                self.last_freeze = Instant::now();
-            }
-        }
-        // Repaint at least once a second so the running-time clock ticks and
-        // foreground detection stays current even when idle.
-        ctx.request_repaint_after(Duration::from_millis(FREEZE_INTERVAL_MS.min(1000)));
+        // Repaint even when idle, so the values on screen, the clock and the
+        // foreground detection stay current.
+        ctx.request_repaint_after(Duration::from_millis(REFRESH_INTERVAL_MS));
 
         // Pick up a finished background scan (installs results or clears on
         // cancel). Kept before drawing so this frame shows the outcome.
@@ -613,8 +619,13 @@ impl eframe::App for GameGeneApp {
         self.prefs_window(ctx);
         self.confirm_add_window(ctx);
         self.confirm_clear_window(ctx);
+        self.confirm_load_window(ctx);
         self.pointer_window(ctx);
         self.settings_window(ctx);
+
+        // Last, so what this frame froze, edited or removed takes effect now.
+        self.freezer
+            .set(self.source.as_ref(), &self.cheats.table.entries);
     }
 
     /// Persist theme / language / shortcuts. eframe calls this on exit and
@@ -1069,7 +1080,7 @@ mod tests {
     fn the_watch_window_opens_and_reports_no_backend() {
         let ctx = egui::Context::default();
         let mut app = app_with_session(&ctx);
-        app.attach.selected_pid = Some(1234);
+        app.attach.pid = Some(1234);
 
         app.open_watch_at(BASE);
         assert!(app.watch.show);
@@ -1103,7 +1114,7 @@ mod tests {
     fn the_watch_panel_refuses_a_misaligned_address() {
         let ctx = egui::Context::default();
         let mut app = app_with_session(&ctx);
-        app.attach.selected_pid = Some(1234);
+        app.attach.pid = Some(1234);
         app.open_watch_at(BASE);
         // A 4-byte watch on a 2-aligned address cannot be armed.
         app.watch.addr_input = format!("{:X}", BASE + 2);
@@ -1124,7 +1135,7 @@ mod tests {
     fn closing_the_watch_window_drops_the_job() {
         let ctx = egui::Context::default();
         let mut app = app_with_session(&ctx);
-        app.attach.selected_pid = Some(1234);
+        app.attach.pid = Some(1234);
         app.open_watch_at(BASE);
         app.start_watch();
         // Simulate the window's close box.

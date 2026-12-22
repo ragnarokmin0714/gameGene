@@ -92,7 +92,7 @@ impl GameGeneApp {
     /// the hardware silently ignore a bad request.
     pub(super) fn start_watch(&mut self) {
         let tr = self.tr();
-        let Some(pid) = self.attach.selected_pid else {
+        let Some(pid) = self.attach.pid else {
             self.watch.error = Some(tr.not_attached.to_string());
             return;
         };

@@ -152,6 +152,24 @@ breaking changes).
   theme.
 - **The top bar no longer draws over itself** in a narrow window or with a long
   game name: the tagline and the timer give way to the buttons.
+- **Freezing goes on while GameGene is minimised.** It ran with the drawing of
+  the window, which stops when there is no window to draw, so a frozen value
+  thawed the moment you went back to a full-screen game. It has its own thread
+  now.
+- **Attaching to another program no longer writes the last one's values into
+  it.** Frozen raw addresses kept being written every 100 ms, wherever they
+  landed in the new process. They are switched off now, and the status bar says
+  how many; pinned entries stay frozen when the same game was restarted.
+  Results, running scans, a running watch, and the undo of a hex edit or a fill
+  no longer survive the switch either.
+- **Negative numbers and decimals can be typed into the cheat table.** Each key
+  was read as a finished number, so typing `-5` set 5 and `0.25` set 25. A value
+  now counts once you leave the box or press Enter, which also keeps a frozen
+  entry from writing 1 and 10 on the way to 100. Text that is no such value
+  turns red and is not applied; Escape brings the old value back.
+- **Loading a cheat table no longer writes to the game by itself**, and no longer
+  replaces the table on screen without asking. Entries saved as frozen load with
+  freezing off; tick the ones you want.
 - **Narrowing an unknown-value scan no longer runs the PC out of memory.** The
   first *Changed* or *Unchanged* after it (or *Drop fluctuating*) wrote out
   every remaining candidate at 24 bytes each, so a 4 GB game needed about

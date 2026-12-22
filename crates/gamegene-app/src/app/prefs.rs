@@ -94,7 +94,7 @@ impl Problem {
             Problem::Prefs(PrefsError::Unsupported) => tr.prefs_unsupported.into(),
             Problem::Prefs(PrefsError::NoSuchKey(k)) => format!("{} {k}", tr.prefs_no_key),
             Problem::Prefs(PrefsError::Gone) => tr.prefs_gone.into(),
-            Problem::Prefs(PrefsError::BadValue(_)) => tr.prefs_bad_value.into(),
+            Problem::Prefs(PrefsError::BadValue(_)) => tr.bad_value.into(),
             Problem::Prefs(PrefsError::BadLocation(_)) => tr.prefs_bad_location.into(),
             Problem::Prefs(e) => e.to_string(),
             Problem::Backup(why) => format!("{} {why}", tr.prefs_backup_failed),
