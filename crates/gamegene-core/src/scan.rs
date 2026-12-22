@@ -19,7 +19,7 @@ use crate::constants::{
     MAX_RESULTS_DISPLAY, MAX_SCAN_MATCHES, NEXT_SCAN_BLOCK, SCAN_CHUNK_SIZE, SCAN_WORK_ITEM,
 };
 use crate::error::ScanError;
-use crate::process::MemorySource;
+use crate::process::{read_spans, MemorySource};
 use crate::value::{ScanValue, ValueType};
 use std::cmp::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
@@ -414,14 +414,13 @@ where
                 }
                 let want = ((len - off) as usize).min(SCAN_CHUNK_SIZE);
                 let read_addr = base + off;
-                let got = source.read(read_addr, &mut buf[..want]).unwrap_or(0);
+                let spans = read_spans(source, read_addr, &mut buf[..want]);
                 control.add_scanned(want as u64);
-                if got == 0 {
-                    off += want as u64;
-                    continue;
+                for span in spans {
+                    let at = read_addr + span.start as u64;
+                    emit(&buf[span], at, &mut local);
                 }
-                emit(&buf[..got], read_addr, &mut local);
-                off += got as u64;
+                off += want as u64;
             }
             // Publish this item's new results to the shared tally and stop
             // everyone once the cap is reached. `saturating_sub` because an
@@ -721,25 +720,21 @@ fn snapshot_regions(source: &dyn MemorySource, control: &ScanControl) -> Vec<Sna
                 break;
             }
             let want = ((region.size - offset) as usize).min(SCAN_CHUNK_SIZE);
-            let outcome = source.read(region.base + offset, &mut buf[..want]);
+            let chunk = region.base + offset;
+            let spans = read_spans(source, chunk, &mut buf[..want]);
             control.add_scanned(want as u64);
-            match outcome {
-                Ok(got) if got > 0 => {
-                    if run.is_empty() {
-                        run_base = region.base + offset;
-                    }
-                    run.extend_from_slice(&buf[..got]);
-                    offset += got as u64;
-                    if got < want {
-                        // Gap ahead: end this run; a new one starts after it.
-                        finalize_run(&mut snaps, &mut run, run_base);
-                    }
-                }
-                _ => {
+            for span in spans {
+                let at = chunk + span.start as u64;
+                // A gap before this span ends the run; a new one starts here.
+                if at != run_base + run.len() as u64 {
                     finalize_run(&mut snaps, &mut run, run_base);
-                    offset += want as u64;
                 }
+                if run.is_empty() {
+                    run_base = at;
+                }
+                run.extend_from_slice(&buf[span]);
             }
+            offset += want as u64;
         }
         finalize_run(&mut snaps, &mut run, run_base);
     }
@@ -757,6 +752,8 @@ fn finalize_run(snaps: &mut Vec<Snapshot>, run: &mut Vec<u8>, base: u64) {
 
 /// Re-scan an explicit candidate list, coalescing nearby addresses into single
 /// block reads (candidates are sorted first to make coalescing possible).
+/// A block runs from one candidate to another and says nothing about what lies
+/// between them, so it can cover unmapped pages; see [`read_spans`].
 /// Serial: candidate lists are already narrowed and small, and the win here is
 /// block-coalesced I/O, not compute.
 fn rescan_list(
@@ -791,11 +788,14 @@ fn rescan_list(
         if buf.len() < block_len {
             buf.resize(block_len, 0);
         }
-        let got = source.read(start, &mut buf[..block_len]).unwrap_or(0);
+        let spans = read_spans(source, start, &mut buf[..block_len]);
 
+        // Both lists ascend, so one pass over the spans serves the block.
+        let mut spans = spans.into_iter().peekable();
         for m in &matches[i..=j] {
             let off = (m.address - start) as usize;
-            if off + size > got {
+            while spans.next_if(|s| s.end < off + size).is_some() {}
+            if spans.peek().is_none_or(|s| off < s.start) {
                 continue; // fell in an unreadable part of the block
             }
             let current = ScanValue::from_le_bytes(vt, &buf[off..]);
@@ -831,42 +831,123 @@ fn rescan_snapshot(
         }
         cur.clear();
         cur.resize(snap.bytes.len(), 0);
-        let valid = read_contiguous(source, snap.base, &mut cur);
-        for_each_match(vt, compare, &cur[..valid], Some(&snap.bytes), |i| {
-            out.push(Match {
-                address: snap.base + i as u64,
-                previous: ScanValue::from_le_bytes(vt, &cur[i..]),
+        for span in read_spans(source, snap.base, &mut cur) {
+            // Slots are counted from the start of the run.
+            let from = span.start.next_multiple_of(vt.size()).min(span.end);
+            let (now, before) = (&cur[from..span.end], &snap.bytes[from..span.end]);
+            for_each_match(vt, compare, now, Some(before), |i| {
+                out.push(Match {
+                    address: snap.base + (from + i) as u64,
+                    previous: ScanValue::from_le_bytes(vt, &now[i..]),
+                });
             });
-        });
+        }
         control.add_scanned(snap.bytes.len() as u64);
     }
     out.sort_unstable_by_key(|m| m.address);
     out
 }
 
-/// Read from `base` into `buf`, returning how many contiguous bytes from the
-/// start were read (stops at the first short read or error).
-fn read_contiguous(source: &dyn MemorySource, base: u64, buf: &mut [u8]) -> usize {
-    let mut filled = 0;
-    while filled < buf.len() {
-        let want = (buf.len() - filled).min(SCAN_CHUNK_SIZE);
-        match source.read(base + filled as u64, &mut buf[filled..filled + want]) {
-            Ok(got) if got > 0 => {
-                filled += got;
-                if got < want {
-                    break;
-                }
-            }
-            _ => break,
-        }
-    }
-    filled
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::mock::MockMemory;
+    use crate::process::atomic::AtomicMemory;
+
+    const HEAP: u64 = 0x10_0000;
+
+    fn exact(v: i32) -> Compare {
+        Compare::Exact(ScanValue::I32(v))
+    }
+
+    fn addresses(s: &ScanSession) -> Vec<u64> {
+        s.matches().iter().map(|m| m.address).collect()
+    }
+
+    /// The candidate being hunted shares a block with an unrelated match on the
+    /// far side of an unmapped page. Read in one call the block fails whole on
+    /// Windows, and the second scan answered "0 matches" for a value that was
+    /// sitting exactly where the first scan found it.
+    #[test]
+    fn a_next_scan_keeps_candidates_on_both_sides_of_a_gap() {
+        let mem = AtomicMemory::new(HEAP, 0x8000);
+        mem.unmap(0x3000..0x4000);
+        for off in [0x100, 0x2FFC, 0x4000, 0x5000] {
+            mem.poke(HEAP + off, &7391i32.to_le_bytes());
+        }
+        let mut s = ScanSession::first_scan(&mem, ValueType::I32, exact(7391)).unwrap();
+        assert_eq!(s.len(), 4);
+
+        mem.poke(HEAP + 0x100, &7204i32.to_le_bytes());
+        mem.poke(HEAP + 0x4000, &7204i32.to_le_bytes());
+        s.next_scan(&mem, exact(7204)).unwrap();
+        assert_eq!(addresses(&s), [HEAP + 0x100, HEAP + 0x4000]);
+    }
+
+    /// The game frees memory between the scans: only what was in the freed page
+    /// may go.
+    #[test]
+    fn a_next_scan_loses_only_the_page_that_was_freed() {
+        let mem = AtomicMemory::new(HEAP, 0x8000);
+        for off in [0x100, 0x3800, 0x5000] {
+            mem.poke(HEAP + off, &7391i32.to_le_bytes());
+        }
+        let mut s = ScanSession::first_scan(&mem, ValueType::I32, exact(7391)).unwrap();
+        mem.unmap(0x3000..0x4000);
+        s.next_scan(&mem, exact(7391)).unwrap();
+        assert_eq!(addresses(&s), [HEAP + 0x100, HEAP + 0x5000]);
+    }
+
+    /// The unknown-value path compares whole runs, and used to give up on a run
+    /// at its first unreadable page.
+    #[test]
+    fn an_unknown_value_scan_sees_changes_past_a_freed_page() {
+        let mem = AtomicMemory::new(HEAP, 0x8000);
+        let mut s = ScanSession::first_scan(&mem, ValueType::I32, Compare::Unknown).unwrap();
+        mem.unmap(0x3000..0x4000);
+        mem.poke(HEAP + 0x100, &1i32.to_le_bytes());
+        mem.poke(HEAP + 0x5000, &7i32.to_le_bytes());
+        s.next_scan(&mem, Compare::Changed).unwrap();
+        assert_eq!(addresses(&s), [HEAP + 0x100, HEAP + 0x5000]);
+        assert_eq!(s.matches()[1].previous, ScanValue::I32(7));
+    }
+
+    /// A first scan lists the regions, then reads them; a page freed in between
+    /// must not take the rest of its chunk with it.
+    #[test]
+    fn a_first_scan_survives_a_page_freed_after_the_regions_were_listed() {
+        /// Reports one gap-free region over memory that has a gap.
+        struct Stale(AtomicMemory);
+        impl MemorySource for Stale {
+            fn regions(&self) -> Vec<crate::process::MemoryRegion> {
+                vec![crate::process::MemoryRegion {
+                    base: HEAP,
+                    size: 0x8000,
+                    writable: true,
+                }]
+            }
+            fn read(&self, addr: u64, buf: &mut [u8]) -> Result<usize, crate::error::MemError> {
+                self.0.read(addr, buf)
+            }
+            fn write(&self, addr: u64, data: &[u8]) -> Result<(), crate::error::MemError> {
+                self.0.write(addr, data)
+            }
+            fn module_base(&self, _name: &str) -> Option<u64> {
+                None
+            }
+        }
+
+        let mem = Stale(AtomicMemory::new(HEAP, 0x8000));
+        mem.0.unmap(0x3000..0x4000);
+        mem.0.poke(HEAP + 0x100, &7391i32.to_le_bytes());
+        mem.0.poke(HEAP + 0x5000, &7391i32.to_le_bytes());
+        let s = ScanSession::first_scan(&mem, ValueType::I32, exact(7391)).unwrap();
+        assert_eq!(addresses(&s), [HEAP + 0x100, HEAP + 0x5000]);
+
+        let s = ScanSession::first_scan(&mem, ValueType::I32, Compare::Unknown).unwrap();
+        assert_eq!(s.len(), 0x7000 / 4, "every slot but the freed page's");
+        assert!(addresses(&s).contains(&(HEAP + 0x5000)));
+    }
 
     /// The per-value cap of a group scan must keep a *fixed* subset — the lowest
     /// matching addresses — not whichever ones the worker threads finished

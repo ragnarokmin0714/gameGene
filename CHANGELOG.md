@@ -125,6 +125,15 @@ breaking changes).
   same Toolhelp snapshot entry the module list already read, so no new call.
 
 ### Fixed
+- **A second scan could drop the very address you were looking for.** Next scan
+  re-reads nearby candidates in blocks of up to 64 KB, and `ReadProcessMemory`
+  fails a whole request when any page in it is unmapped. A block that crossed
+  such a gap, or a page the game freed between the two scans, therefore lost
+  every candidate in it and could answer "0 matches" for a value still in
+  place. The unknown-value scan was hit harder: it gave up on the rest of a
+  region at the first unreadable page. All scan paths now read around gaps, so
+  only what sat in the unreadable page is lost. Reads without a gap cost the
+  same as before.
 - Process list sorting used a double-allocating `sort_by`; now `sort_by_key`.
   (Only ever compiled on Windows, so CI's Linux clippy never flagged it.)
 - **A damaged assembly could abort the app.** The metadata reader trusted each

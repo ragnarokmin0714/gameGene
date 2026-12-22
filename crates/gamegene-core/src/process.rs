@@ -5,7 +5,9 @@
 //! game running. The platform crate provides the real Windows/Linux
 //! implementations; tests use [`crate::mock::MockMemory`].
 
+use crate::constants::SCAN_CHUNK_SIZE;
 use crate::error::MemError;
+use std::ops::Range;
 
 /// A contiguous run of the target's address space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,10 +110,164 @@ pub fn read_prefix(src: &dyn MemorySource, addr: u64, buf: &mut [u8]) -> usize {
     filled
 }
 
+/// Read as much of `[addr, addr + buf.len())` as is readable, *whatever gaps it
+/// has*, and return the filled parts as ascending, non-touching ranges into
+/// `buf`.
+///
+/// Where [`read_prefix`] wants the bytes up to the first gap, a scan wants the
+/// bytes on both sides of it. One plain read cannot give them: with
+/// `ReadProcessMemory` failing atomically, a single unmapped page inside the
+/// request loses all of it, and a scan that takes that for "nothing here" drops
+/// every candidate the block covered.
+///
+/// A gap-free read stays one call per [`SCAN_CHUNK_SIZE`]; only a chunk that
+/// comes back short is walked again a page at a time. Bytes outside the
+/// returned ranges are unspecified.
+pub(crate) fn read_spans(src: &dyn MemorySource, addr: u64, buf: &mut [u8]) -> Vec<Range<usize>> {
+    fn keep(spans: &mut Vec<Range<usize>>, from: usize, len: usize) {
+        match spans.last_mut() {
+            _ if len == 0 => {}
+            Some(last) if last.end == from => last.end += len,
+            _ => spans.push(from..from + len),
+        }
+    }
+
+    let mut spans = Vec::new();
+    let mut start = 0usize;
+    while start < buf.len() {
+        let end = buf.len().min(start + SCAN_CHUNK_SIZE);
+        let at = addr.saturating_add(start as u64);
+        let got = src.read(at, &mut buf[start..end]).unwrap_or(0);
+        keep(&mut spans, start, got);
+
+        let mut off = start + got;
+        while off < end {
+            let at = addr.saturating_add(off as u64);
+            let stop = end.min(off + (PAGE - at % PAGE) as usize);
+            let got = src.read(at, &mut buf[off..stop]).unwrap_or(0);
+            keep(&mut spans, off, got);
+            off = stop;
+        }
+        start = end;
+    }
+    spans
+}
+
+/// A fake process that reads the way Windows does: a request touching any
+/// unmapped byte fails whole. `MockMemory` returns the readable part instead,
+/// which is why the scans could lose candidates with every test green.
+#[cfg(test)]
+pub(crate) mod atomic {
+    use super::*;
+    use std::sync::RwLock;
+
+    pub(crate) struct AtomicMemory {
+        base: u64,
+        data: RwLock<Vec<u8>>,
+        /// Unmapped ranges, as offsets from `base`, ascending.
+        gaps: RwLock<Vec<Range<u64>>>,
+    }
+
+    impl AtomicMemory {
+        pub(crate) fn new(base: u64, size: usize) -> Self {
+            AtomicMemory {
+                base,
+                data: RwLock::new(vec![0; size]),
+                gaps: RwLock::new(Vec::new()),
+            }
+        }
+
+        /// Unmap `[base + gap.start, base + gap.end)`, as a process freeing
+        /// memory while it is being scanned would.
+        pub(crate) fn unmap(&self, gap: Range<u64>) {
+            self.gaps.write().unwrap().push(gap);
+        }
+
+        pub(crate) fn poke(&self, addr: u64, bytes: &[u8]) {
+            let at = (addr - self.base) as usize;
+            self.data.write().unwrap()[at..at + bytes.len()].copy_from_slice(bytes);
+        }
+    }
+
+    impl MemorySource for AtomicMemory {
+        fn regions(&self) -> Vec<MemoryRegion> {
+            let size = self.data.read().unwrap().len() as u64;
+            let mut out = Vec::new();
+            let mut from = 0;
+            for gap in self.gaps.read().unwrap().iter() {
+                out.push(from..gap.start);
+                from = gap.end;
+            }
+            out.push(from..size);
+            out.into_iter()
+                .filter(|r| !r.is_empty())
+                .map(|r| MemoryRegion {
+                    base: self.base + r.start,
+                    size: r.end - r.start,
+                    writable: true,
+                })
+                .collect()
+        }
+
+        fn read(&self, addr: u64, buf: &mut [u8]) -> Result<usize, MemError> {
+            let data = self.data.read().unwrap();
+            let end = addr + buf.len() as u64;
+            let mapped = addr >= self.base
+                && end <= self.base + data.len() as u64
+                && !(self.gaps.read().unwrap().iter())
+                    .any(|g| addr < self.base + g.end && end > self.base + g.start);
+            if !mapped {
+                return Err(MemError::Read {
+                    addr,
+                    reason: "only part of the request was mapped".into(),
+                });
+            }
+            let at = (addr - self.base) as usize;
+            buf.copy_from_slice(&data[at..at + buf.len()]);
+            Ok(buf.len())
+        }
+
+        fn write(&self, addr: u64, data: &[u8]) -> Result<(), MemError> {
+            self.poke(addr, data);
+            Ok(())
+        }
+
+        fn module_base(&self, _name: &str) -> Option<u64> {
+            None
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::atomic::AtomicMemory;
     use super::*;
     use crate::mock::MockMemory;
+
+    #[test]
+    fn read_spans_returns_both_sides_of_a_gap() {
+        let base = 0x10_000u64;
+        let mem = AtomicMemory::new(base, 0x4000);
+        mem.poke(base + 0x2000, &[9]);
+        mem.unmap(0x1000..0x2000);
+        // Starts mid-page: the walk must still stop at page boundaries.
+        let mut buf = vec![0u8; 0x3000];
+        let spans = read_spans(&mem, base + 0x10, &mut buf);
+        assert_eq!(spans, [0..0xFF0, 0x1FF0..0x3000]);
+        assert_eq!(buf[0x1FF0], 9);
+    }
+
+    #[test]
+    fn read_spans_of_mapped_memory_is_one_range_and_of_unmapped_is_none() {
+        let mem = AtomicMemory::new(0x10_000, 0x4000);
+        let mut buf = vec![0u8; 0x4000];
+        let whole = |n: usize| vec![Range { start: 0, end: n }];
+        assert_eq!(read_spans(&mem, 0x10_000, &mut buf), whole(0x4000));
+        assert!(read_spans(&mem, 0x90_000, &mut buf).is_empty());
+        // A source that reads short instead of failing gives the same answer.
+        let mem = MockMemory::new(0x10_000, 100);
+        assert_eq!(read_spans(&mem, 0x10_000, &mut buf), whole(100));
+    }
 
     #[test]
     fn read_prefix_returns_the_readable_part_at_a_region_edge() {
