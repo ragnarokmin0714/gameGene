@@ -28,6 +28,9 @@ pub const METHOD_DEF: u8 = 0x06;
 pub const PARAM: u8 = 0x08;
 pub const CLASS_LAYOUT: u8 = 0x0F;
 pub const FIELD_LAYOUT: u8 = 0x10;
+pub const ASSEMBLY: u8 = 0x20;
+pub const ASSEMBLY_REF: u8 = 0x23;
+pub const EXPORTED_TYPE: u8 = 0x27;
 pub const NESTED_CLASS: u8 = 0x29;
 pub const GENERIC_PARAM: u8 = 0x2A;
 
@@ -215,10 +218,19 @@ impl<'a> Tables<'a> {
         }
 
         // Tables follow the header back to back, in ascending table number.
+        //
+        // A row count is only a claim until it is checked against the bytes
+        // actually present. Callers size buffers from these counts, so a
+        // damaged count of four billion rows must fail here, as a truncated
+        // file, rather than as an allocation the process cannot survive.
         let mut start = [0usize; TABLE_COUNT];
         for t in 0..TABLE_COUNT {
             start[t] = cur;
-            cur += row_size[t] * rows[t] as usize;
+            let need = row_size[t].saturating_mul(rows[t] as usize);
+            if stream.len().saturating_sub(cur) < need {
+                return Err(MetaError::Truncated { at: cur, need });
+            }
+            cur += need;
         }
 
         Ok(Tables {

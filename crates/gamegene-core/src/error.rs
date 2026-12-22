@@ -48,7 +48,7 @@ pub enum TableError {
 ///
 /// Every variant is a *file* problem, never an OS one — this parser is handed a
 /// buffer and never opens anything itself.
-#[derive(Error, Debug, PartialEq, Eq)]
+#[derive(Error, Debug, PartialEq, Eq, Clone)]
 pub enum MetaError {
     #[error("file ends inside a structure it declares (needed {need} bytes at offset {at:#x})")]
     Truncated { at: usize, need: usize },
@@ -103,6 +103,16 @@ pub enum LayoutError {
     #[error("field `{field}` is a `{ty}` from another assembly, so its size is unknown")]
     UnknownFieldType { field: String, ty: String },
 
+    /// The reference names the assembly, and that file is not loaded. The
+    /// one refusal the user can fix: add the file and the layout appears.
+    #[error("`{ty}` is defined in `{assembly}`, which is not loaded")]
+    MissingAssembly { ty: String, assembly: String },
+
+    /// The assembly is loaded but does not define the name — usually a
+    /// `Managed` folder mixed from two versions of the game or engine.
+    #[error("`{ty}` should be in `{assembly}`, but that assembly does not define it")]
+    NotInAssembly { ty: String, assembly: String },
+
     #[error("field `{0}` has a signature this reader cannot decode")]
     Undecodable(String),
 
@@ -115,6 +125,6 @@ pub enum LayoutError {
     #[error("`{0}` is an interface and has no instance layout")]
     Interface(String),
 
-    #[error("no type with index {0} in this assembly")]
-    NoSuchType(usize),
+    #[error("no type {0} (assembly:index) in this set")]
+    NoSuchType(crate::metadata::set::TypeId),
 }

@@ -18,12 +18,17 @@
 //!   and its fields with their decoded types ([`sig`]).
 //! - [`layout`] turns that into memory offsets — the half that makes the names
 //!   usable against a live process.
+//! - [`set`] holds several assemblies side by side. A Unity game's classes
+//!   derive from `UnityEngine.MonoBehaviour` and hold `UnityEngine.Vector3`s,
+//!   and both live in another `.dll`: without that one loaded too, most of the
+//!   game's types have no offsets at all.
 //!
 //! Generic types are read but deliberately not laid out; see [`layout`] for
 //! why that is a refusal rather than a gap.
 
 pub mod layout;
 pub mod pe;
+pub mod set;
 pub mod sig;
 pub mod tables;
 
@@ -31,9 +36,14 @@ use crate::error::MetaError;
 use sig::SigType;
 use std::collections::HashMap;
 use tables::{
-    Tables, CLASS_LAYOUT, FIELD, FIELD_LAYOUT, FIELD_PTR, GENERIC_PARAM, NESTED_CLASS, TYPE_DEF,
-    TYPE_REF,
+    Tables, ASSEMBLY, ASSEMBLY_REF, CLASS_LAYOUT, EXPORTED_TYPE, FIELD, FIELD_LAYOUT, FIELD_PTR,
+    GENERIC_PARAM, NESTED_CLASS, TYPE_DEF, TYPE_REF,
 };
+
+/// How deep a chain of nested type references is followed when building a
+/// name (`Outer+Middle+Inner`). Real code nests a few levels; the cap only
+/// stops a malformed file from recursing without end.
+const MAX_NESTING: u32 = 16;
 
 /// A field's `FieldAttributes`. Only the bits this crate acts on are named.
 mod field_flags {
@@ -70,6 +80,32 @@ pub enum TypeLink {
     External(String),
     /// A `TypeSpec` row: a constructed type such as `Foo<int>`.
     Spec,
+}
+
+/// Where a type this assembly references says it is defined.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefScope {
+    /// Another assembly, by its simple name: `UnityEngine.CoreModule`,
+    /// `mscorlib`. This is what lets a base class be found in the right file
+    /// rather than in whichever loaded file happens to define the same name.
+    Assembly(String),
+    /// This same assembly (a `Module` or `ModuleRef` scope). Legal, rare in a
+    /// compiled game.
+    Local,
+    /// A scope the reader could not interpret. Resolution then falls back to
+    /// searching every loaded assembly by name.
+    Unknown,
+}
+
+/// A row of the `TypeRef` or `ExportedType` table: a type named here but
+/// defined elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeRef {
+    /// The full name, in the same shape [`Assembly::full_name`] prints, so the
+    /// two can be matched: `Some.Space.Name`, or `Some.Space.Outer+Inner` for a
+    /// nested type.
+    pub name: String,
+    pub scope: RefScope,
 }
 
 /// How a type's fields are placed in memory, from its `TypeAttributes`.
@@ -163,21 +199,6 @@ impl TypeDef {
         self.flags & type_flags::INTERFACE != 0
     }
 
-    /// A struct or enum. Value types are stored **inline** in whatever holds
-    /// them and carry no object header, which is why the layout pass has to
-    /// tell them from classes before it places a single byte.
-    pub fn is_value_type(&self) -> bool {
-        matches!(&self.extends, Some(TypeLink::External(n))
-            if n == "System.ValueType" || n == "System.Enum")
-    }
-
-    /// An enum: one instance field (`value__`) of the underlying integer type,
-    /// plus a `const` per member. The layout falls out of the ordinary rules —
-    /// this only exists so the UI can say which it is.
-    pub fn is_enum(&self) -> bool {
-        matches!(&self.extends, Some(TypeLink::External(n)) if n == "System.Enum")
-    }
-
     /// Which of the three placement rules applies to this type.
     pub fn layout_kind(&self) -> LayoutKind {
         match self.flags & type_flags::LAYOUT_MASK {
@@ -198,11 +219,23 @@ impl TypeDef {
 /// Everything this reader takes out of one assembly.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Assembly {
+    /// The assembly's simple name from its manifest (`Assembly-CSharp`), which
+    /// is what other assemblies' references name it by. Empty for a module
+    /// with no manifest.
+    pub name: String,
+    /// The simple names of the assemblies this one references, in
+    /// `AssemblyRef` row order: the files that have to be read too before
+    /// everything here can be laid out.
+    pub references: Vec<String>,
     /// In metadata order, so a `TypeDef` row number `n` is `types[n - 1]`.
     pub types: Vec<TypeDef>,
-    /// Qualified names from the `TypeRef` table, in row order: the types this
-    /// assembly mentions but does not declare.
-    pub type_refs: Vec<String>,
+    /// The `TypeRef` table, in row order: the types this assembly mentions but
+    /// does not declare, and where each says it lives.
+    pub type_refs: Vec<TypeRef>,
+    /// The `ExportedType` table. In a facade assembly (`netstandard`) these
+    /// are **forwarders**: the assembly declares nothing itself and points each
+    /// name at the assembly that does.
+    pub exported: Vec<TypeRef>,
 }
 
 impl Assembly {
@@ -235,6 +268,38 @@ impl Assembly {
             }
             _ => t.qualified_name(),
         }
+    }
+
+    /// The full name of a type's base class, whether it is declared here or
+    /// elsewhere. `None` for `System.Object` and interfaces.
+    pub fn base_name(&self, index: usize) -> Option<String> {
+        let t = self.types.get(index)?;
+        t.extends.as_ref().map(|l| self.link_name(l))
+    }
+
+    /// A struct or enum. Value types are stored **inline** in whatever holds
+    /// them and carry no object header, which is why the layout pass has to
+    /// tell them from classes before it places a single byte.
+    ///
+    /// Decided by the base's *name*, not by whether it is local: inside
+    /// `mscorlib` itself `System.DateTime` extends a `System.ValueType` that is
+    /// declared in the same file. `System.Enum` derives from `System.ValueType`
+    /// yet is itself a class, so it is excluded by name.
+    pub fn is_value_type(&self, index: usize) -> bool {
+        if self.full_name(index) == "System.Enum" {
+            return false;
+        }
+        matches!(
+            self.base_name(index).as_deref(),
+            Some("System.ValueType" | "System.Enum")
+        )
+    }
+
+    /// An enum: one instance field (`value__`) of the underlying integer type,
+    /// plus a `const` per member. The layout falls out of the ordinary rules —
+    /// this only exists so the UI can say which it is.
+    pub fn is_enum(&self, index: usize) -> bool {
+        self.base_name(index).as_deref() == Some("System.Enum")
     }
 
     /// Name a [`TypeLink`] for display.
@@ -304,18 +369,50 @@ pub fn parse(image: &[u8]) -> Result<Assembly, MetaError> {
     let type_rows = tables.rows(TYPE_DEF);
     let field_rows = tables.rows(FIELD);
 
+    // Name: column 7 of the single Assembly row. A netmodule has no manifest.
+    let name = if tables.rows(ASSEMBLY) >= 1 {
+        string_at(streams.strings, tables.cell(ASSEMBLY, 1, 7)?)
+    } else {
+        String::new()
+    };
+    let mut references = Vec::with_capacity(tables.rows(ASSEMBLY_REF) as usize);
+    for row in 1..=tables.rows(ASSEMBLY_REF) {
+        references.push(string_at(
+            streams.strings,
+            tables.cell(ASSEMBLY_REF, row, 6)?,
+        ));
+    }
+
     // The types this assembly only references. Signatures name them by row, so
-    // they have to be read before any field type can be decoded.
-    let mut type_refs = Vec::with_capacity(tables.rows(TYPE_REF) as usize);
+    // they have to be read before any field type can be decoded. A nested
+    // reference names its enclosing *reference*, which may come later in the
+    // table, so the raw rows are read first and named afterwards.
+    let mut raw_refs = Vec::with_capacity(tables.rows(TYPE_REF) as usize);
     for row in 1..=tables.rows(TYPE_REF) {
-        let name = string_at(streams.strings, tables.cell(TYPE_REF, row, 1)?);
-        let ns = string_at(streams.strings, tables.cell(TYPE_REF, row, 2)?);
-        type_refs.push(if ns.is_empty() {
-            name
-        } else {
-            format!("{ns}.{name}")
+        raw_refs.push(RawRef {
+            scope: tables.cell(TYPE_REF, row, 0)?,
+            name: string_at(streams.strings, tables.cell(TYPE_REF, row, 1)?),
+            namespace: string_at(streams.strings, tables.cell(TYPE_REF, row, 2)?),
         });
     }
+    let type_refs: Vec<TypeRef> = (0..raw_refs.len())
+        .map(|i| named_ref(&raw_refs, i, &references, RefKind::TypeRef, 0))
+        .collect();
+
+    // Forwarders. Same shape, but the scope column is an `Implementation`
+    // coded index (File / AssemblyRef / ExportedType) instead.
+    let mut raw_exported = Vec::with_capacity(tables.rows(EXPORTED_TYPE) as usize);
+    for row in 1..=tables.rows(EXPORTED_TYPE) {
+        raw_exported.push(RawRef {
+            scope: tables.cell(EXPORTED_TYPE, row, 4)?,
+            name: string_at(streams.strings, tables.cell(EXPORTED_TYPE, row, 2)?),
+            namespace: string_at(streams.strings, tables.cell(EXPORTED_TYPE, row, 3)?),
+        });
+    }
+    let exported: Vec<TypeRef> = (0..raw_exported.len())
+        .map(|i| named_ref(&raw_exported, i, &references, RefKind::Exported, 0))
+        .collect();
+    let ref_names: Vec<String> = type_refs.iter().map(|r| r.name.clone()).collect();
 
     // Side tables, gathered up front so the main loop is one pass. Each is
     // keyed by the row it annotates, and each is empty in most assemblies.
@@ -350,7 +447,7 @@ pub fn parse(image: &[u8]) -> Result<Assembly, MetaError> {
         let flags = tables.cell(TYPE_DEF, row, 0)?;
         let name = string_at(streams.strings, tables.cell(TYPE_DEF, row, 1)?);
         let namespace = string_at(streams.strings, tables.cell(TYPE_DEF, row, 2)?);
-        let extends = type_link(tables.cell(TYPE_DEF, row, 3)?, &type_refs);
+        let extends = type_link(tables.cell(TYPE_DEF, row, 3)?, &ref_names);
 
         // A type owns the run of Field rows from its own FieldList up to the
         // next type's — the tables have no per-type count, only these
@@ -382,7 +479,7 @@ pub fn parse(image: &[u8]) -> Result<Assembly, MetaError> {
                 // A signature this reader cannot decode is recorded as such;
                 // it must not fail the whole assembly, since every other type
                 // in it is still usable.
-                ty: sig::field_type(&signature, &type_refs).ok(),
+                ty: sig::field_type(&signature, &ref_names).ok(),
                 signature,
                 explicit_offset: explicit.get(&field_row).copied(),
             });
@@ -412,7 +509,86 @@ pub fn parse(image: &[u8]) -> Result<Assembly, MetaError> {
         }
     }
 
-    Ok(Assembly { types, type_refs })
+    Ok(Assembly {
+        name,
+        references,
+        types,
+        type_refs,
+        exported,
+    })
+}
+
+/// A `TypeRef` or `ExportedType` row before its name is assembled.
+struct RawRef {
+    /// The raw coded index naming where the type lives.
+    scope: u32,
+    name: String,
+    namespace: String,
+}
+
+/// Which table a [`RawRef`] came from: the two encode their scope column with
+/// different coded indexes.
+#[derive(Clone, Copy)]
+enum RefKind {
+    /// `ResolutionScope`: Module, ModuleRef, AssemblyRef, TypeRef.
+    TypeRef,
+    /// `Implementation`: File, AssemblyRef, ExportedType.
+    Exported,
+}
+
+/// Build the full name and scope of row `i`, walking out through enclosing
+/// rows for a nested type. A nested type has no namespace of its own and
+/// lives wherever its outermost enclosing type lives.
+fn named_ref(
+    raw: &[RawRef],
+    i: usize,
+    assemblies: &[String],
+    kind: RefKind,
+    depth: u32,
+) -> TypeRef {
+    let r = &raw[i];
+    let simple = if r.namespace.is_empty() {
+        r.name.clone()
+    } else {
+        format!("{}.{}", r.namespace, r.name)
+    };
+    let row = (r.scope >> 2) as usize;
+    let tag = r.scope & 0x03;
+    let assembly = || match assemblies.get(row.wrapping_sub(1)) {
+        Some(a) => RefScope::Assembly(a.clone()),
+        None => RefScope::Unknown,
+    };
+    let (nested, scope) = match (kind, tag) {
+        // A null scope means "look in the ExportedType table" — nothing this
+        // reader can follow.
+        (_, _) if row == 0 => (false, RefScope::Unknown),
+        (RefKind::TypeRef, 0 | 1) => (false, RefScope::Local),
+        (RefKind::TypeRef, 2) | (RefKind::Exported, 1) => (false, assembly()),
+        (RefKind::TypeRef, 3) | (RefKind::Exported, 2) => (true, RefScope::Unknown),
+        // An ExportedType pointing at a File is a type in another module of
+        // this same assembly.
+        (RefKind::Exported, 0) => (false, RefScope::Local),
+        _ => (false, RefScope::Unknown),
+    };
+    if !nested {
+        return TypeRef {
+            name: simple,
+            scope,
+        };
+    }
+    // The enclosing row: guard against a self-reference or a cycle.
+    if depth < MAX_NESTING && row - 1 < raw.len() && row - 1 != i {
+        let outer = named_ref(raw, row - 1, assemblies, kind, depth + 1);
+        TypeRef {
+            name: format!("{}+{}", outer.name, simple),
+            scope: outer.scope,
+        }
+    } else {
+        TypeRef {
+            name: simple,
+            scope: RefScope::Unknown,
+        }
+    }
 }
 
 /// Decode a `TypeDefOrRef` coded index from a table column.

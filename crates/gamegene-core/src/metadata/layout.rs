@@ -6,6 +6,11 @@
 //! injecting anything into the game — the "static metadata, not injection"
 //! decision in the ROADMAP.
 //!
+//! It works over an [`AssemblySet`], not one assembly: a base class or an
+//! inline struct is followed into whichever loaded assembly defines it. What
+//! is not loaded is named in the refusal ([`LayoutError::MissingAssembly`]),
+//! so the answer to "why no offsets?" is a file to add.
+//!
 //! # The rules being reproduced
 //!
 //! - A **class instance** starts with an object header: a vtable pointer and a
@@ -18,7 +23,8 @@
 //! - Each field is aligned to its own width, unless `[StructLayout(Pack = n)]`
 //!   caps it. A reference field — `string`, any class, any array — is one
 //!   pointer wide whatever it points at.
-//! - `static` and `const` fields take no slot at all ([`FieldDef::is_instance`]).
+//! - `static` and `const` fields take no slot at all
+//!   ([`FieldDef::is_instance`](crate::metadata::FieldDef::is_instance)).
 //!
 //! # The one thing metadata does not settle
 //!
@@ -36,8 +42,9 @@
 //! Everything this module cannot derive is a [`LayoutError`], never a guess.
 
 use crate::error::LayoutError;
+use crate::metadata::set::{AssemblySet, TypeId, Unresolved};
 use crate::metadata::sig::{SigType, POINTER};
-use crate::metadata::{Assembly, LayoutKind, TypeLink};
+use crate::metadata::{LayoutKind, TypeLink};
 
 /// The header on every class instance: vtable pointer + sync block. A value
 /// type has none.
@@ -52,15 +59,18 @@ const MAX_REF_DEPTH: u32 = 32;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldSlot {
     pub name: String,
+    /// The field's type. A [`TypeLink::Def`] inside it is an index into the
+    /// assembly of [`declared_by`](FieldSlot::declared_by), so name it with
+    /// [`AssemblySet::describe`] against that assembly.
     pub ty: SigType,
     /// Offset from the start of the object (a class) or of the value (a struct).
     pub offset: u64,
     /// Bytes this field occupies. A reference is [`POINTER`] wide; an inline
     /// struct is its own size.
     pub size: u64,
-    /// Index into [`Assembly::types`] of the type that declares the field,
-    /// which for an inherited field is a base class, not the type asked about.
-    pub declared_by: usize,
+    /// The type that declares the field, which for an inherited field is a
+    /// base class — possibly in another assembly — not the type asked about.
+    pub declared_by: TypeId,
     /// Whether the field came from a base class.
     pub inherited: bool,
 }
@@ -68,8 +78,8 @@ pub struct FieldSlot {
 /// A type's complete instance layout.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
-    /// Index into [`Assembly::types`] of the type described.
-    pub type_index: usize,
+    /// The type described.
+    pub ty: TypeId,
     /// How far the instance extends: the last field's end, rounded up to
     /// [`align`](Layout::align), and the header included for a class. The
     /// allocator may round the *allocation* further; that changes no offset.
@@ -111,42 +121,60 @@ pub struct LayoutOptions {
     pub reference_first: bool,
 }
 
-/// Lay out the type at `index` in declaration order.
-pub fn of(asm: &Assembly, index: usize) -> Result<Layout, LayoutError> {
-    of_with(asm, index, LayoutOptions::default())
+/// Lay out a type in declaration order.
+pub fn of(set: &AssemblySet, ty: TypeId) -> Result<Layout, LayoutError> {
+    of_with(set, ty, LayoutOptions::default())
 }
 
-/// Lay out the type at `index` under explicit [`LayoutOptions`].
+/// Lay out a type under explicit [`LayoutOptions`].
 pub fn of_with(
-    asm: &Assembly,
-    index: usize,
+    set: &AssemblySet,
+    ty: TypeId,
     options: LayoutOptions,
 ) -> Result<Layout, LayoutError> {
     Ctx {
-        asm,
+        set,
         options,
         stack: Vec::new(),
     }
-    .layout(index)
+    .layout(ty)
+}
+
+/// Turn a failed lookup into the refusal that explains it. `field` is set
+/// when the name was a field's type rather than a base class.
+fn unresolved(u: Unresolved, field: Option<&str>) -> LayoutError {
+    match (u.assembly, u.loaded) {
+        (Some(assembly), false) => LayoutError::MissingAssembly {
+            ty: u.name,
+            assembly,
+        },
+        (Some(assembly), true) => LayoutError::NotInAssembly {
+            ty: u.name,
+            assembly,
+        },
+        (None, _) => match field {
+            Some(f) => LayoutError::UnknownFieldType {
+                field: f.into(),
+                ty: u.name,
+            },
+            None => LayoutError::UnknownBase(u.name),
+        },
+    }
 }
 
 /// Recursion state: a value type's fields can be other value types, so laying
 /// out one type means laying out others, and a malformed file could make that
 /// cycle.
 struct Ctx<'a> {
-    asm: &'a Assembly,
+    set: &'a AssemblySet,
     options: LayoutOptions,
-    stack: Vec<usize>,
+    stack: Vec<TypeId>,
 }
 
 impl Ctx<'_> {
-    fn layout(&mut self, index: usize) -> Result<Layout, LayoutError> {
-        let t = self
-            .asm
-            .types
-            .get(index)
-            .ok_or(LayoutError::NoSuchType(index))?;
-        let name = self.asm.full_name(index);
+    fn layout(&mut self, id: TypeId) -> Result<Layout, LayoutError> {
+        let t = self.set.get(id).ok_or(LayoutError::NoSuchType(id))?;
+        let name = self.set.full_name(id);
 
         if t.is_interface() {
             return Err(LayoutError::Interface(name));
@@ -154,18 +182,19 @@ impl Ctx<'_> {
         if t.generic_params > 0 {
             return Err(LayoutError::Generic(name));
         }
-        if self.stack.contains(&index) {
+        if self.stack.contains(&id) {
             return Err(LayoutError::Cycle(name));
         }
-        self.stack.push(index);
-        let result = self.layout_inner(index, &name);
+        self.stack.push(id);
+        let result = self.layout_inner(id, &name);
         self.stack.pop();
         result
     }
 
-    fn layout_inner(&mut self, index: usize, name: &str) -> Result<Layout, LayoutError> {
-        let t = &self.asm.types[index];
-        let is_value = t.is_value_type();
+    fn layout_inner(&mut self, id: TypeId, name: &str) -> Result<Layout, LayoutError> {
+        let set = self.set;
+        let t = set.get(id).ok_or(LayoutError::NoSuchType(id))?;
+        let is_value = set.is_value_type(id);
 
         // --- What comes before this type's own fields ------------------------
         let (base_size, mut fields, mut align) = if is_value {
@@ -179,20 +208,22 @@ impl Ctx<'_> {
                 // raised by the fields — the header is already pointer-aligned,
                 // so it constrains nothing, and a pointer floor here would push
                 // a derived `byte` past its base's padding instead of into it.
+                // Matched by name so a lone assembly lays out without
+                // `mscorlib` loaded; `System.Object` has no instance fields.
                 None => (OBJECT_HEADER, Vec::new(), 1),
                 Some(TypeLink::External(n)) if n == "System.Object" => {
                     (OBJECT_HEADER, Vec::new(), 1)
                 }
-                // The wall this feature keeps hitting in a Unity game: a
-                // `MonoBehaviour` subclass inherits fields from an assembly
-                // that is not this one, so its own fields' offsets are unknown
-                // until that assembly is read too.
-                Some(TypeLink::External(n)) => return Err(LayoutError::UnknownBase(n.clone())),
                 Some(TypeLink::Spec) => {
                     return Err(LayoutError::Generic(format!("base of `{name}`")))
                 }
-                Some(TypeLink::Def(base)) => {
-                    let base = *base;
+                // The wall this feature kept hitting in a Unity game: a
+                // `MonoBehaviour` subclass inherits fields from another
+                // assembly. Followed there; refused by name if it is not loaded.
+                Some(link) => {
+                    let base = set
+                        .resolve(id.assembly, link)
+                        .map_err(|u| unresolved(u, None))?;
                     let b = self.layout(base)?;
                     let mut inherited = b.fields;
                     for f in &mut inherited {
@@ -203,7 +234,6 @@ impl Ctx<'_> {
             }
         };
 
-        let t = &self.asm.types[index];
         let packing = if t.packing > 0 {
             t.packing as u64
         } else {
@@ -221,7 +251,7 @@ impl Ctx<'_> {
                 let ty =
                     f.ty.clone()
                         .ok_or_else(|| LayoutError::Undecodable(f.name.clone()))?;
-                let (size, natural) = self.size_of(&ty, &f.name)?;
+                let (size, natural) = self.size_of(id.assembly, &ty, &f.name)?;
                 // The offsets are the author's, but the instance still ends on
                 // the widest field's alignment.
                 align = align.max(natural.min(packing).max(1));
@@ -236,7 +266,7 @@ impl Ctx<'_> {
                     ty,
                     offset: at,
                     size,
-                    declared_by: index,
+                    declared_by: id,
                     inherited: false,
                 });
             }
@@ -252,10 +282,10 @@ impl Ctx<'_> {
                     let ty =
                         f.ty.clone()
                             .ok_or_else(|| LayoutError::Undecodable(f.name.clone()))?;
-                    if grouped && self.traces_references(&ty, 0) != (pass == 0) {
+                    if grouped && self.traces_references(id.assembly, &ty, 0) != (pass == 0) {
                         continue;
                     }
-                    let (size, natural) = self.size_of(&ty, &f.name)?;
+                    let (size, natural) = self.size_of(id.assembly, &ty, &f.name)?;
                     let a = natural.min(packing).max(1);
                     end = end.div_ceil(a) * a;
                     fields.push(FieldSlot {
@@ -263,7 +293,7 @@ impl Ctx<'_> {
                         ty,
                         offset: end,
                         size,
-                        declared_by: index,
+                        declared_by: id,
                         inherited: false,
                     });
                     end += size;
@@ -291,7 +321,7 @@ impl Ctx<'_> {
         fields.sort_by_key(|f| f.offset);
 
         Ok(Layout {
-            type_index: index,
+            ty: id,
             size,
             align,
             base_size,
@@ -299,22 +329,30 @@ impl Ctx<'_> {
         })
     }
 
-    /// Size and natural alignment of one field's type.
-    fn size_of(&mut self, ty: &SigType, field: &str) -> Result<(u64, u64), LayoutError> {
+    /// Size and natural alignment of one field's type. `from` is the assembly
+    /// that declares the field: a type named in its signature is looked up
+    /// from there.
+    fn size_of(
+        &mut self,
+        from: usize,
+        ty: &SigType,
+        field: &str,
+    ) -> Result<(u64, u64), LayoutError> {
         if let Some(sa) = ty.simple_size() {
             return Ok(sa);
         }
         match ty {
             // An inline struct or enum: its size is its own layout, so this is
-            // where the recursion happens.
-            SigType::ValueType(TypeLink::Def(i)) => {
-                let l = self.layout(*i)?;
+            // where the recursion happens — into another assembly for a
+            // `Vector3` or a `DateTime`.
+            SigType::ValueType(link @ (TypeLink::Def(_) | TypeLink::External(_))) => {
+                let inner = self
+                    .set
+                    .resolve(from, link)
+                    .map_err(|u| unresolved(u, Some(field)))?;
+                let l = self.layout(inner)?;
                 Ok((l.size, l.align))
             }
-            SigType::ValueType(TypeLink::External(n)) => Err(LayoutError::UnknownFieldType {
-                field: field.into(),
-                ty: n.clone(),
-            }),
             _ => Err(LayoutError::Generic(format!("type of field `{field}`"))),
         }
     }
@@ -325,7 +363,7 @@ impl Ctx<'_> {
     /// Only consulted for [`LayoutOptions::reference_first`]; a type it cannot
     /// resolve is reported as reference-free, since the placement pass that
     /// follows raises the real error.
-    fn traces_references(&mut self, ty: &SigType, depth: u32) -> bool {
+    fn traces_references(&self, from: usize, ty: &SigType, depth: u32) -> bool {
         if ty.is_gc_reference() {
             return true;
         }
@@ -333,8 +371,11 @@ impl Ctx<'_> {
             return false;
         }
         match ty {
-            SigType::ValueType(TypeLink::Def(i)) => {
-                let Some(t) = self.asm.types.get(*i) else {
+            SigType::ValueType(link) => {
+                let Ok(inner) = self.set.resolve(from, link) else {
+                    return false;
+                };
+                let Some(t) = self.set.get(inner) else {
                     return false;
                 };
                 // A struct that contained itself would loop; the depth cap and
@@ -343,7 +384,7 @@ impl Ctx<'_> {
                     .iter()
                     .filter(|f| f.is_instance())
                     .filter_map(|f| f.ty.as_ref())
-                    .any(|inner| self.traces_references(&inner.clone(), depth + 1))
+                    .any(|f| self.traces_references(inner.assembly, f, depth + 1))
             }
             _ => false,
         }
@@ -353,7 +394,7 @@ impl Ctx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metadata::{FieldDef, TypeDef};
+    use crate::metadata::{Assembly, FieldDef, RefScope, TypeDef, TypeRef};
 
     /// The layout pass takes an [`Assembly`], not an image, so these tests
     /// build one directly — a PE fixture would only obscure what is under test.
@@ -388,11 +429,24 @@ mod tests {
         }
     }
 
-    fn asm(types: Vec<TypeDef>) -> Assembly {
+    fn assembly(name: &str, types: Vec<TypeDef>) -> Assembly {
         Assembly {
+            name: name.into(),
+            references: Vec::new(),
             types,
             type_refs: Vec::new(),
+            exported: Vec::new(),
         }
+    }
+
+    /// One assembly on its own, as a set — what most of these tests need.
+    fn asm(types: Vec<TypeDef>) -> AssemblySet {
+        AssemblySet::from(assembly("Game", types))
+    }
+
+    /// A type in the first (or only) assembly.
+    fn id(index: usize) -> TypeId {
+        TypeId { assembly: 0, index }
     }
 
     fn offsets(l: &Layout) -> Vec<(String, u64)> {
@@ -409,7 +463,7 @@ mod tests {
             None,
             vec![field("gold", SigType::I4), field("hp", SigType::I4)],
         )]);
-        let l = of(&a, 0).unwrap();
+        let l = of(&a, id(0)).unwrap();
         assert_eq!(l.base_size, OBJECT_HEADER);
         assert_eq!(offsets(&l), [("gold".into(), 16), ("hp".into(), 20)]);
         assert_eq!(l.size, 24);
@@ -427,7 +481,7 @@ mod tests {
                 field("small", SigType::U2),
             ],
         )]);
-        let l = of(&a, 0).unwrap();
+        let l = of(&a, id(0)).unwrap();
         assert_eq!(
             offsets(&l),
             [("flag".into(), 16), ("id".into(), 24), ("small".into(), 32)]
@@ -457,7 +511,7 @@ mod tests {
                 ],
             ),
         ]);
-        let l = of(&a, 1).unwrap();
+        let l = of(&a, id(1)).unwrap();
         assert_eq!(
             offsets(&l),
             [
@@ -485,11 +539,11 @@ mod tests {
                 ],
             ),
         ]);
-        let v = of(&a, 0).unwrap();
+        let v = of(&a, id(0)).unwrap();
         assert_eq!(v.base_size, 0, "a value type has no object header");
         assert_eq!(v.size, 8);
 
-        let b = of(&a, 1).unwrap();
+        let b = of(&a, id(1)).unwrap();
         assert_eq!(offsets(&b), [("pos".into(), 16), ("mass".into(), 24)]);
         assert_eq!(b.fields[0].size, 8, "the struct is inline, not a pointer");
     }
@@ -504,10 +558,10 @@ mod tests {
                 vec![field("extra", SigType::I4)],
             ),
         ]);
-        let l = of(&a, 1).unwrap();
+        let l = of(&a, id(1)).unwrap();
         assert_eq!(offsets(&l), [("id".into(), 16), ("extra".into(), 20)]);
         assert!(l.fields[0].inherited);
-        assert_eq!(l.fields[0].declared_by, 0);
+        assert_eq!(l.fields[0].declared_by, id(0));
         assert!(!l.fields[1].inherited);
         assert_eq!(
             l.base_size, 20,
@@ -525,7 +579,7 @@ mod tests {
         fields[1].flags |= 0x0010; // static
         fields[2].flags |= 0x0040; // literal
         let a = asm(vec![class("Player", None, fields)]);
-        let l = of(&a, 0).unwrap();
+        let l = of(&a, id(0)).unwrap();
         assert_eq!(offsets(&l), [("gold".into(), 16)]);
         assert_eq!(l.size, 20);
     }
@@ -539,7 +593,7 @@ mod tests {
         );
         t.packing = 1;
         let a = asm(vec![t]);
-        let l = of(&a, 0).unwrap();
+        let l = of(&a, id(0)).unwrap();
         assert_eq!(offsets(&l), [("flag".into(), 16), ("id".into(), 17)]);
         assert_eq!(l.size, 25);
     }
@@ -555,7 +609,7 @@ mod tests {
         t.fields[0].explicit_offset = Some(0);
         t.fields[1].explicit_offset = Some(0);
         let a = asm(vec![t]);
-        let l = of(&a, 0).unwrap();
+        let l = of(&a, id(0)).unwrap();
         // Both start at the same place: that is what a union is for, and the
         // reader must report it rather than "correcting" the overlap.
         assert_eq!(offsets(&l), [("asInt".into(), 16), ("asFloat".into(), 16)]);
@@ -568,7 +622,7 @@ mod tests {
         t.flags |= 0x0000_0010;
         let a = asm(vec![t]);
         assert_eq!(
-            of(&a, 0),
+            of(&a, id(0)),
             Err(LayoutError::MissingOffset("Union".into(), "asInt".into()))
         );
     }
@@ -587,7 +641,7 @@ mod tests {
             ],
         )]);
         assert_eq!(
-            offsets(&of(&a, 0).unwrap()),
+            offsets(&of(&a, id(0)).unwrap()),
             [
                 ("count".into(), 16),
                 ("name".into(), 24),
@@ -597,7 +651,7 @@ mod tests {
 
         let grouped = of_with(
             &a,
-            0,
+            id(0),
             LayoutOptions {
                 reference_first: true,
             },
@@ -628,7 +682,7 @@ mod tests {
         ]);
         let l = of_with(
             &a,
-            1,
+            id(1),
             LayoutOptions {
                 reference_first: true,
             },
@@ -652,8 +706,8 @@ mod tests {
                 ],
             ),
         ]);
-        assert!(a.types[0].is_enum());
-        let l = of(&a, 1).unwrap();
+        assert!(a.assemblies()[0].is_enum(0));
+        let l = of(&a, id(1)).unwrap();
         assert_eq!(offsets(&l), [("rarity".into(), 16), ("id".into(), 20)]);
         assert_eq!(l.fields[0].size, 1);
     }
@@ -668,7 +722,7 @@ mod tests {
             vec![field("hp", SigType::I4)],
         )]);
         assert_eq!(
-            of(&a, 0),
+            of(&a, id(0)),
             Err(LayoutError::UnknownBase("UnityEngine.MonoBehaviour".into()))
         );
     }
@@ -684,7 +738,7 @@ mod tests {
             )],
         )]);
         assert_eq!(
-            of(&a, 0),
+            of(&a, id(0)),
             Err(LayoutError::UnknownFieldType {
                 field: "pos".into(),
                 ty: "UnityEngine.Vector3".into()
@@ -700,8 +754,8 @@ mod tests {
             g,
             class("User", None, vec![field("b", SigType::Var(0))]),
         ]);
-        assert_eq!(of(&a, 0), Err(LayoutError::Generic("Box".into())));
-        assert!(matches!(of(&a, 1), Err(LayoutError::Generic(_))));
+        assert_eq!(of(&a, id(0)), Err(LayoutError::Generic("Box".into())));
+        assert!(matches!(of(&a, id(1)), Err(LayoutError::Generic(_))));
     }
 
     #[test]
@@ -709,7 +763,7 @@ mod tests {
         let mut t = class("Odd", None, vec![field("x", SigType::I4)]);
         t.fields[0].ty = None;
         let a = asm(vec![t]);
-        assert_eq!(of(&a, 0), Err(LayoutError::Undecodable("x".into())));
+        assert_eq!(of(&a, id(0)), Err(LayoutError::Undecodable("x".into())));
     }
 
     #[test]
@@ -718,7 +772,7 @@ mod tests {
             "Loop",
             vec![field("me", SigType::ValueType(TypeLink::Def(0)))],
         )]);
-        assert_eq!(of(&a, 0), Err(LayoutError::Cycle("Loop".into())));
+        assert_eq!(of(&a, id(0)), Err(LayoutError::Cycle("Loop".into())));
     }
 
     #[test]
@@ -726,14 +780,14 @@ mod tests {
         let mut i = class("IThing", None, vec![]);
         i.flags |= 0x0000_0020;
         let a = asm(vec![i]);
-        assert_eq!(of(&a, 0), Err(LayoutError::Interface("IThing".into())));
-        assert_eq!(of(&a, 9), Err(LayoutError::NoSuchType(9)));
+        assert_eq!(of(&a, id(0)), Err(LayoutError::Interface("IThing".into())));
+        assert_eq!(of(&a, id(9)), Err(LayoutError::NoSuchType(id(9))));
     }
 
     #[test]
     fn an_empty_struct_still_occupies_a_byte() {
         let a = asm(vec![value_type("Unit", vec![])]);
-        assert_eq!(of(&a, 0).unwrap().size, 1);
+        assert_eq!(of(&a, id(0)).unwrap().size, 1);
     }
 
     #[test]
@@ -741,7 +795,7 @@ mod tests {
         let mut t = value_type("Fixed", vec![field("x", SigType::I4)]);
         t.class_size = 16;
         let a = asm(vec![t]);
-        assert_eq!(of(&a, 0).unwrap().size, 16);
+        assert_eq!(of(&a, id(0)).unwrap().size, 16);
     }
 
     #[test]
@@ -757,7 +811,7 @@ mod tests {
                 vec![field("pos", SigType::ValueType(TypeLink::Def(0)))],
             ),
         ]);
-        let l = of(&a, 1).unwrap();
+        let l = of(&a, id(1)).unwrap();
         assert_eq!(l.field_at(16).unwrap().name, "pos");
         assert!(
             l.field_at(20).is_none(),
@@ -765,5 +819,200 @@ mod tests {
         );
         assert_eq!(l.field_covering(20).unwrap().name, "pos");
         assert!(l.field_covering(64).is_none());
+    }
+
+    // --- Across assemblies ----------------------------------------------------
+
+    fn scoped(name: &str, asm: &str) -> TypeRef {
+        TypeRef {
+            name: name.into(),
+            scope: RefScope::Assembly(asm.into()),
+        }
+    }
+
+    /// A miniature engine: `UnityEngine.Object` carries the native pointer,
+    /// `MonoBehaviour` adds a field of its own, and `Vector3` is a struct.
+    fn engine() -> Assembly {
+        let mut object = class("Object", None, vec![field("m_CachedPtr", SigType::IntPtr)]);
+        object.namespace = "UnityEngine".into();
+        let mut component = class("Component", Some(TypeLink::Def(0)), vec![]);
+        component.namespace = "UnityEngine".into();
+        let mut behaviour = class(
+            "MonoBehaviour",
+            Some(TypeLink::Def(1)),
+            vec![field("m_CancellationTokenSource", SigType::Object)],
+        );
+        behaviour.namespace = "UnityEngine".into();
+        let mut v3 = value_type(
+            "Vector3",
+            vec![
+                field("x", SigType::R4),
+                field("y", SigType::R4),
+                field("z", SigType::R4),
+            ],
+        );
+        v3.namespace = "UnityEngine".into();
+        assembly(
+            "UnityEngine.CoreModule",
+            vec![object, component, behaviour, v3],
+        )
+    }
+
+    fn game() -> Assembly {
+        let mut g = assembly(
+            "Assembly-CSharp",
+            vec![class(
+                "Enemy",
+                Some(TypeLink::External("UnityEngine.MonoBehaviour".into())),
+                vec![
+                    field("hp", SigType::I4),
+                    field(
+                        "pos",
+                        SigType::ValueType(TypeLink::External("UnityEngine.Vector3".into())),
+                    ),
+                ],
+            )],
+        );
+        g.type_refs = vec![
+            scoped("UnityEngine.MonoBehaviour", "UnityEngine.CoreModule"),
+            scoped("UnityEngine.Vector3", "UnityEngine.CoreModule"),
+        ];
+        g
+    }
+
+    #[test]
+    fn a_monobehaviour_subclass_is_laid_out_once_the_engine_is_loaded() {
+        let set = AssemblySet::new(vec![game(), engine()]);
+        let l = of(&set, id(0)).unwrap();
+        // header 16, m_CachedPtr 8, m_CancellationTokenSource 8: the game's
+        // own fields start at 0x20.
+        assert_eq!(l.base_size, 0x20);
+        let got: Vec<_> = l
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.offset))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("m_CachedPtr", 0x10),
+                ("m_CancellationTokenSource", 0x18),
+                ("hp", 0x20),
+                ("pos", 0x24),
+            ]
+        );
+        // Inherited fields say which assembly they came from.
+        assert_eq!(
+            l.fields[0].declared_by,
+            TypeId {
+                assembly: 1,
+                index: 0
+            }
+        );
+        assert!(l.fields[0].inherited);
+        // The struct from the other assembly is inline: three floats.
+        assert_eq!(l.fields[3].size, 12);
+        assert_eq!(l.size, 0x30);
+    }
+
+    #[test]
+    fn without_the_engine_the_refusal_names_the_missing_file() {
+        let set = AssemblySet::from(game());
+        assert_eq!(
+            of(&set, id(0)),
+            Err(LayoutError::MissingAssembly {
+                ty: "UnityEngine.MonoBehaviour".into(),
+                assembly: "UnityEngine.CoreModule".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_loaded_assembly_that_lacks_the_type_is_told_apart_from_a_missing_one() {
+        let set = AssemblySet::new(vec![game(), assembly("UnityEngine.CoreModule", vec![])]);
+        assert_eq!(
+            of(&set, id(0)),
+            Err(LayoutError::NotInAssembly {
+                ty: "UnityEngine.MonoBehaviour".into(),
+                assembly: "UnityEngine.CoreModule".into(),
+            })
+        );
+    }
+
+    #[test]
+    fn a_corlib_struct_whose_base_is_local_to_corlib_is_still_a_value_type() {
+        // Inside mscorlib, `DateTime` extends a `System.ValueType` declared in
+        // the same file — a `Def`, not an `External`. It must still be inline.
+        let mut value_type_base = class("ValueType", None, vec![]);
+        value_type_base.namespace = "System".into();
+        let mut date = class(
+            "DateTime",
+            Some(TypeLink::Def(0)),
+            vec![field("_dateData", SigType::U8)],
+        );
+        date.namespace = "System".into();
+        let corlib = assembly("mscorlib", vec![value_type_base, date]);
+
+        let mut g = assembly(
+            "Game",
+            vec![class(
+                "Save",
+                None,
+                vec![
+                    field("slot", SigType::I4),
+                    field(
+                        "when",
+                        SigType::ValueType(TypeLink::External("System.DateTime".into())),
+                    ),
+                ],
+            )],
+        );
+        g.type_refs = vec![scoped("System.DateTime", "mscorlib")];
+        let set = AssemblySet::new(vec![g, corlib]);
+        assert!(set.is_value_type(TypeId {
+            assembly: 1,
+            index: 1
+        }));
+        let l = of(&set, id(0)).unwrap();
+        let got: Vec<_> = l
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.offset, f.size))
+            .collect();
+        assert_eq!(got, [("slot", 16, 4), ("when", 24, 8)]);
+    }
+
+    #[test]
+    fn grouping_looks_inside_a_struct_from_another_assembly() {
+        // A struct holding a string, defined elsewhere: under reference-first
+        // it must be grouped with the references, which needs the other file.
+        let mut holder = value_type("Named", vec![field("text", SigType::Str)]);
+        holder.namespace = "Lib".into();
+        let lib = assembly("Lib", vec![holder]);
+        let mut g = assembly(
+            "Game",
+            vec![class(
+                "Row",
+                None,
+                vec![
+                    field("n", SigType::I4),
+                    field(
+                        "held",
+                        SigType::ValueType(TypeLink::External("Lib.Named".into())),
+                    ),
+                ],
+            )],
+        );
+        g.type_refs = vec![scoped("Lib.Named", "Lib")];
+        let set = AssemblySet::new(vec![g, lib]);
+        let l = of_with(
+            &set,
+            id(0),
+            LayoutOptions {
+                reference_first: true,
+            },
+        )
+        .unwrap();
+        assert_eq!(offsets(&l), [("held".into(), 16), ("n".into(), 24)]);
     }
 }
