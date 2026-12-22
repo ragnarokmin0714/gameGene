@@ -7,6 +7,9 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  # What release.yml builds with. Off by default, so without this CI would never
+  # compile the watchpoint code that ships.
+  SHIPPED: gamegene-app/watchpoints,gamegene-platform/watchpoints
 
 jobs:
   # Quality gate on Linux: formatting, lints, and the full test suite.
@@ -32,13 +35,17 @@ jobs:
 
   # Confirms the Windows backend (windows.rs) actually compiles and the core
   # tests pass on the shipping target. This is the real check for code that the
-  # Linux job cannot exercise.
+  # Linux job cannot exercise: the registry, and watching another process.
   build-windows:
-    name: build + test (Windows)
+    name: clippy + build + test (Windows)
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets --features ${{ env.SHIPPED }} -- -D warnings
       - run: cargo build --workspace
-      - run: cargo test --workspace
+      - run: cargo test --workspace --features ${{ env.SHIPPED }}
