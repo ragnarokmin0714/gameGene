@@ -3,6 +3,39 @@
 Planned work, so a future version bump can be decided from one document.
 Shipped changes are recorded in [CHANGELOG.md](CHANGELOG.md), not here.
 
+## Next up — checks owed on 0.23.0-rc.2 (needs the Windows machine)
+
+Nothing below can be verified on the headless dev box, and 0.23.0 final waits
+on it. The build is the published pre-release
+`gamegene-0.23.0-rc.2-windows-x86_64.zip`.
+
+**Types window**, on a Mono game (one with a `<Game>_Data\Managed` folder):
+
+- [ ] *Detect* finds the folder. Note the assembly and type counts, and
+      anything listed as not found.
+- [ ] A `MonoBehaviour` subclass shows offsets rather than a refusal.
+- [ ] Find one plain field by scanning, pick its type, enter the address and
+      choose that field as what the address is. The *other* fields' values
+      should make sense. This is the first check against a live game.
+- [ ] Toggle *GC-aware order* on a type that mixes references and numbers, and
+      note which setting matches. That is this game's layout order.
+- [ ] ＋ adds the field to the cheat table, and the entry reads and writes.
+- [ ] The window looks right in all three languages; no human has seen it yet.
+
+**Watchpoints**: the four checks listed under *Watchpoints* below.
+
+**VirusTotal**: scan the zip and note the count, the engines and their labels.
+Look up the two older zips by SHA-256 for comparison. v0.22.0 has neither
+feature, and of rc.1's changes only watchpoints touch new Windows APIs, so the
+three together show which feature moves the count:
+
+- v0.22.0 `785a4c1d9c66b8f51034772a2c086169bcc36af46d51c984c589a1eb4037b35b`
+- rc.1 `da30b4527c84940b10030c47e89e5a11a93b58a9646b1665e3ff1f1fa75ed6cc`
+
+**Bring back** (never into the repo, it is copyrighted): a copy of the game's
+`Managed` folder to re-measure with, and one from a single-player Mono game that
+uses `ObscuredInt`, for *Obfuscated values* below.
+
 ## Memory-editing story (item / move lists) — shipped
 
 The pieces for bulk item/move editing are now in: the memory viewer (hex view),
@@ -43,8 +76,9 @@ starts saying `PlayerData.gold : ObscuredInt`.
 This is the answer to values that cannot be scanned for. An obfuscated value
 (Anti-Cheat Toolkit's `ObscuredInt` stores `hiddenValue ^ currentCryptoKey`)
 never appears in memory in plain form, so no predicate finds it — but its key
-sits in the adjacent field, and knowing the layout hands you both. The principle
-generalizes: when the value is hidden, go after the structure.
+sits in the same struct, and knowing the layout hands you both. The principle
+generalizes: when the value is hidden, go after the structure. Turning the two
+into a readable number is its own item: *Obfuscated values*, below.
 
 **The reader and the type browser are in (Unreleased).**
 `gamegene-core::metadata` walks the PE container to the CLI metadata, parses the
@@ -73,7 +107,7 @@ What is left:
   types from the numbers; choosing a type from the browser for an array's
   records would replace the guess with the layout.
 - **Expand an inline struct** in the field list (a `Vector3` shows as one row
-  with no value today).
+  with no value today). Also step 1 of *Obfuscated values*.
 - **Generics** are still refused by name, per the sharp edge below.
 
 ### Sharp edge that stays open: which auto layout
@@ -148,6 +182,48 @@ code to run inside the game is out of scope, whatever it would buy.
   watchpoints. The layout pass deliberately gives statics no offset; finding
   where Mono put the type's static storage is its own problem, and the honest
   first version is to anchor it with the scanner like anything else.
+
+## Obfuscated values — `ObscuredInt` and friends
+
+**Not possible in one step today.** The type browser says where an obfuscated
+field sits, but its row shows no value, because it is an inline struct. Reading
+one means anchoring the instance on a plain field, selecting `ObscuredInt`
+itself at the computed address, and undoing the arithmetic by hand.
+
+In order, each step useful without the next:
+
+1. **Expand inline structs** in the field list: nested rows at parent + inner
+   offset, with ＋ on each leaf. General (it also fixes `Vector3`), and it puts
+   the hidden value and its key on screen side by side.
+2. **Show the decoded value.** Recognise the known types by full name *and* by
+   the fields they must have, then decode in `gamegene-core` as a pure function
+   tested on known triples. The arithmetic differs between toolkit versions and
+   metadata does not say which one a game shipped, so follow the rule the layout
+   code set: offer the candidates and let the user keep the one that matches the
+   number on screen. Never pick silently.
+3. **Write one back.** Encode with the key read immediately before the write,
+   and write key and value together where they are adjacent. A freeze has to
+   re-encode on every tick, since a game may rotate the key. This needs a
+   cheat-table entry that knows it is obfuscated; a plain locator and value
+   type cannot express it.
+4. **Find the instance when no field is plain.** Steps 1–3 all need an anchor.
+   Candidates: Changed / Unchanged scans on the hidden value (they work until
+   the key rotates), a watchpoint, or static field addresses.
+
+**Blocked on a sample.** Steps 2 and 3 need a real single-player Mono game that
+uses the toolkit; the exact fields and arithmetic above are from general
+knowledge, not yet checked against one. Step 1 is not blocked. The game used for
+testing so far does not help here: its values are plain in memory and only its
+save file is encrypted.
+
+Limits to keep:
+
+- **Mono only.** An IL2CPP game has no `Managed` folder, so it needs the
+  separate reader noted under *Sharp edges* first.
+- **Decoding is not detector evasion.** The toolkit can keep a plain decoy next
+  to the real value and report whoever edits it. The UI should label that field
+  so nobody edits it by accident; disabling a game's detector stays out of scope
+  (see *Not an anti-cheat bypass*).
 
 ## Watchpoints — "find what accesses this address" (flagship)
 
