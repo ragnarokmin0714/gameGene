@@ -35,8 +35,9 @@ pub const MAX_RESULTS_DISPLAY: usize = 5_000;
 /// value (scanning for `0` or `1` over a multi-GB game) can match hundreds of
 /// millions of slots; at ~24 bytes per candidate that is gigabytes of RAM. On
 /// hitting this the scan stops and reports truncation, prompting the user for a
-/// more specific value. "Unknown" scans are unaffected — they store bytes, not
-/// per-candidate structs.
+/// more specific value. "Unknown" scans never truncate: they store bytes and a
+/// bit per slot, and turn into a candidate list only once this many or fewer are
+/// left.
 pub const MAX_SCAN_MATCHES: usize = 10_000_000;
 
 /// Size of one unit of parallel scan work. Regions are split into pieces no

@@ -8,9 +8,10 @@
 //! Two internal representations keep this efficient on multi-GB targets:
 //! - a **candidate list** of explicit `(address, last value)` pairs, used after
 //!   a known-value scan or any narrowing step;
-//! - a **snapshot** of raw region bytes, used for an "unknown initial value"
-//!   scan where every address is a candidate — storing bytes (1x memory) rather
-//!   than a struct per address (which would blow up to many GB).
+//! - a **snapshot** of raw region bytes plus one bit per slot, used for an
+//!   "unknown initial value" scan where every address is a candidate — storing
+//!   bytes (1x memory) rather than a struct per address (which would blow up to
+//!   many GB). Narrowing clears bits, and becomes a list once few enough remain.
 //!
 //! Re-scanning a candidate list coalesces nearby addresses into block reads, so
 //! a dense next-scan costs a handful of syscalls instead of one per address.
@@ -451,17 +452,55 @@ where
     (merged, truncated)
 }
 
-/// A contiguous run of raw bytes captured during an "unknown value" scan.
+/// A contiguous run of raw bytes captured during an "unknown value" scan, at
+/// most [`SCAN_CHUNK_SIZE`] long, and which of its slots are still candidates.
 #[derive(Debug)]
 struct Snapshot {
     base: u64,
     bytes: Vec<u8>,
+    /// One bit per slot, set while that slot is a candidate.
+    alive: Vec<u64>,
+    /// How many bits of `alive` are set, so counting never walks them.
+    count: usize,
+}
+
+impl Snapshot {
+    /// Every slot of `bytes` starts out a candidate.
+    fn new(base: u64, bytes: Vec<u8>, vt: ValueType) -> Snapshot {
+        let count = slot_count(bytes.len(), vt.size());
+        let mut alive = vec![u64::MAX; count.div_ceil(64)];
+        if let (Some(last), 1..) = (alive.last_mut(), count % 64) {
+            *last = (1 << (count % 64)) - 1;
+        }
+        Snapshot {
+            base,
+            bytes,
+            alive,
+            count,
+        }
+    }
+
+    fn matches(&self, vt: ValueType) -> impl Iterator<Item = Match> + '_ {
+        let slots = self.alive.iter().enumerate().flat_map(|(w, &word)| {
+            // Successive set bits, so a dead stretch costs a word per 64 slots.
+            std::iter::successors(Some(word), |bits| Some(bits & bits.wrapping_sub(1)))
+                .take_while(|&bits| bits != 0)
+                .map(move |bits| w * 64 + bits.trailing_zeros() as usize)
+        });
+        slots.map(move |slot| {
+            let at = slot * vt.size();
+            Match {
+                address: self.base + at as u64,
+                previous: ScanValue::from_le_bytes(vt, &self.bytes[at..]),
+            }
+        })
+    }
 }
 
 /// How a session stores its surviving candidates.
 #[derive(Debug)]
 enum Results {
-    /// Raw captured bytes; every aligned slot is an implicit candidate.
+    /// Raw captured bytes, with a bit per slot saying which are candidates.
     Snapshot(Vec<Snapshot>),
     /// Explicit candidates, kept sorted by address.
     List(Vec<Match>),
@@ -493,10 +532,7 @@ impl ScanSession {
     pub fn len(&self) -> usize {
         match &self.results {
             Results::List(v) => v.len(),
-            Results::Snapshot(snaps) => {
-                let size = self.value_type.size();
-                snaps.iter().map(|s| slot_count(s.bytes.len(), size)).sum()
-            }
+            Results::Snapshot(snaps) => snaps.iter().map(|s| s.count).sum(),
         }
     }
 
@@ -525,10 +561,20 @@ impl ScanSession {
     pub fn filtered_matches(&self, filter: &ResultFilter) -> (Vec<Match>, usize) {
         let mut kept = Vec::new();
         let mut total = 0usize;
-        for m in self.iter_matches().filter(|m| filter.keeps(m)) {
-            total += 1;
-            if kept.len() < MAX_RESULTS_DISPLAY {
-                kept.push(m);
+        let mut visit = |m: Match| {
+            if filter.keeps(&m) {
+                total += 1;
+                if kept.len() < MAX_RESULTS_DISPLAY {
+                    kept.push(m);
+                }
+            }
+        };
+        // Not through `iter_matches`: this walks every candidate, and a boxed
+        // iterator costs a virtual call for each of them.
+        match &self.results {
+            Results::List(v) => v.iter().copied().for_each(visit),
+            Results::Snapshot(snaps) => {
+                (snaps.iter()).for_each(|s| s.matches(self.value_type).for_each(&mut visit));
             }
         }
         (kept, total)
@@ -545,16 +591,7 @@ impl ScanSession {
             Results::List(v) => Box::new(v.iter().copied()),
             Results::Snapshot(snaps) => {
                 let vt = self.value_type;
-                let size = vt.size();
-                Box::new(snaps.iter().flat_map(move |s| {
-                    (0..slot_count(s.bytes.len(), size)).map(move |k| {
-                        let i = k * size;
-                        Match {
-                            address: s.base + i as u64,
-                            previous: ScanValue::from_le_bytes(vt, &s.bytes[i..]),
-                        }
-                    })
-                }))
+                Box::new(snaps.iter().flat_map(move |s| s.matches(vt)))
             }
         }
     }
@@ -585,7 +622,10 @@ impl ScanSession {
         }
 
         let (results, truncated) = if compare == Compare::Unknown {
-            (Results::Snapshot(snapshot_regions(source, control)), false)
+            (
+                Results::Snapshot(snapshot_regions(source, value_type, control)),
+                false,
+            )
         } else {
             let (mut matches, truncated) =
                 parallel_collect(source, control, MAX_SCAN_MATCHES, true, |buf, addr, out| {
@@ -610,10 +650,11 @@ impl ScanSession {
 
     /// Re-read the current candidates and keep those matching `compare`.
     ///
-    /// A snapshot is compared slot-by-slot against the captured bytes and
-    /// collapses into a candidate list. A candidate list is re-read with
-    /// block-coalesced I/O. Either way the stored `previous` value is refreshed
-    /// so the next relative scan compares against this scan.
+    /// A snapshot is compared slot-by-slot against the captured bytes, and
+    /// becomes a candidate list once at most [`MAX_SCAN_MATCHES`] remain. A
+    /// candidate list is re-read with block-coalesced I/O. Either way the stored
+    /// `previous` value is refreshed so the next relative scan compares against
+    /// this scan.
     pub fn next_scan(
         &mut self,
         source: &dyn MemorySource,
@@ -623,6 +664,10 @@ impl ScanSession {
     }
 
     /// [`next_scan`](Self::next_scan) with progress + cancellation.
+    ///
+    /// Cancelling never drops a candidate that was not compared. A list comes
+    /// back as it was; a snapshot, which is narrowed in place because a second
+    /// copy could be gigabytes, keeps the part it had not reached.
     pub fn next_scan_with(
         &mut self,
         source: &dyn MemorySource,
@@ -630,11 +675,26 @@ impl ScanSession {
         control: &ScanControl,
     ) -> Result<(), ScanError> {
         let vt = self.value_type;
-        let survivors = match &mut self.results {
-            Results::List(matches) => rescan_list(source, vt, compare, matches, control),
-            Results::Snapshot(snaps) => rescan_snapshot(source, vt, compare, snaps, control),
+        let list = match &mut self.results {
+            Results::List(matches) => Some(rescan_list(source, vt, compare, matches, control)),
+            Results::Snapshot(snaps) => {
+                rescan_snapshot(source, vt, compare, snaps, control);
+                let left: usize = snaps.iter().map(|s| s.count).sum();
+                (left <= MAX_SCAN_MATCHES && !control.is_cancelled()).then(|| {
+                    let mut list = Vec::with_capacity(left);
+                    // Draining frees each snapshot as soon as it is listed.
+                    snaps.drain(..).for_each(|s| list.extend(s.matches(vt)));
+                    list.sort_unstable_by_key(|m: &Match| m.address);
+                    list
+                })
+            }
         };
-        self.results = Results::List(survivors);
+        if control.is_cancelled() {
+            return Ok(());
+        }
+        if let Some(list) = list {
+            self.results = Results::List(list);
+        }
         self.scan_count += 1;
         // Narrowing an existing candidate set only ever shrinks it, so it can
         // never exceed the cap; clear any earlier truncation.
@@ -697,57 +757,38 @@ pub(crate) fn collect_addresses_with(
     (addrs, truncated)
 }
 
-/// First scan for `Unknown`: capture readable regions as contiguous byte runs.
-/// A run is broken wherever a read fails, so every stored byte maps linearly to
-/// its address (`base + offset`). Serial: runs must stay contiguous and this is
-/// memory-bandwidth bound, not compute bound.
-fn snapshot_regions(source: &dyn MemorySource, control: &ScanControl) -> Vec<Snapshot> {
+/// First scan for `Unknown`: capture readable memory as contiguous byte runs. A
+/// run ends wherever a read fails, so every stored byte maps linearly to its
+/// address (`base + offset`), and at every [`SCAN_CHUNK_SIZE`], so narrowing
+/// needs a buffer of that size rather than one as large as the largest region.
+/// Serial: this is memory-bandwidth bound, not compute bound.
+fn snapshot_regions(
+    source: &dyn MemorySource,
+    vt: ValueType,
+    control: &ScanControl,
+) -> Vec<Snapshot> {
     let regions = source.regions();
     control.set_total(regions.iter().map(|r| r.size).sum());
     let mut snaps = Vec::new();
     let mut buf = vec![0u8; SCAN_CHUNK_SIZE];
 
     for region in regions {
-        if control.is_cancelled() {
-            break;
-        }
         let mut offset = 0u64;
-        let mut run_base = region.base;
-        let mut run: Vec<u8> = Vec::new();
-
         while offset < region.size {
             if control.is_cancelled() {
-                break;
+                return snaps;
             }
-            let want = ((region.size - offset) as usize).min(SCAN_CHUNK_SIZE);
+            let want = (region.size - offset).min(SCAN_CHUNK_SIZE as u64) as usize;
             let chunk = region.base + offset;
-            let spans = read_spans(source, chunk, &mut buf[..want]);
-            control.add_scanned(want as u64);
-            for span in spans {
+            for span in read_spans(source, chunk, &mut buf[..want]) {
                 let at = chunk + span.start as u64;
-                // A gap before this span ends the run; a new one starts here.
-                if at != run_base + run.len() as u64 {
-                    finalize_run(&mut snaps, &mut run, run_base);
-                }
-                if run.is_empty() {
-                    run_base = at;
-                }
-                run.extend_from_slice(&buf[span]);
+                snaps.push(Snapshot::new(at, buf[span].to_vec(), vt));
             }
+            control.add_scanned(want as u64);
             offset += want as u64;
         }
-        finalize_run(&mut snaps, &mut run, run_base);
     }
     snaps
-}
-
-fn finalize_run(snaps: &mut Vec<Snapshot>, run: &mut Vec<u8>, base: u64) {
-    if !run.is_empty() {
-        snaps.push(Snapshot {
-            base,
-            bytes: std::mem::take(run),
-        });
-    }
 }
 
 /// Re-scan an explicit candidate list, coalescing nearby addresses into single
@@ -812,40 +853,49 @@ fn rescan_list(
     out
 }
 
-/// Re-scan a byte snapshot: read current memory for each captured run and
-/// compare slot-by-slot against the snapshot, collapsing into a candidate list.
+/// Re-scan a byte snapshot in place: compare each run with what memory holds
+/// now, clear the bits of the slots that no longer qualify, and keep the new
+/// bytes for the next relative scan.
+///
+/// In place because the candidates can be nearly every slot — "unchanged" right
+/// after an unknown-value scan is — and a [`Match`] is six times the size of an
+/// `Int32`. Listing them made a scan of a 4 GB game need 32 GB.
 fn rescan_snapshot(
     source: &dyn MemorySource,
     vt: ValueType,
     compare: Compare,
-    snaps: &[Snapshot],
+    snaps: &mut Vec<Snapshot>,
     control: &ScanControl,
-) -> Vec<Match> {
+) {
+    let size = vt.size();
     control.set_total(snaps.iter().map(|s| s.bytes.len() as u64).sum());
-    let mut out = Vec::new();
-    let mut cur = Vec::new();
+    let mut buf = vec![0u8; SCAN_CHUNK_SIZE];
 
-    for snap in snaps {
+    for snap in snaps.iter_mut() {
         if control.is_cancelled() {
             break;
         }
-        cur.clear();
-        cur.resize(snap.bytes.len(), 0);
-        for span in read_spans(source, snap.base, &mut cur) {
+        let now = &mut buf[..snap.bytes.len()];
+        let mut alive = vec![0u64; snap.alive.len()];
+        let mut count = 0;
+        for span in read_spans(source, snap.base, now) {
             // Slots are counted from the start of the run.
-            let from = span.start.next_multiple_of(vt.size()).min(span.end);
-            let (now, before) = (&cur[from..span.end], &snap.bytes[from..span.end]);
+            let from = span.start.next_multiple_of(size).min(span.end);
+            let (now, before) = (&now[from..span.end], &snap.bytes[from..span.end]);
             for_each_match(vt, compare, now, Some(before), |i| {
-                out.push(Match {
-                    address: snap.base + (from + i) as u64,
-                    previous: ScanValue::from_le_bytes(vt, &now[i..]),
-                });
+                let slot = (from + i) / size;
+                let bit = snap.alive[slot / 64] & (1 << (slot % 64));
+                alive[slot / 64] |= bit;
+                count += usize::from(bit != 0);
             });
         }
+        // Whatever could not be read is stale here, and no longer alive.
+        snap.bytes.copy_from_slice(now);
+        snap.alive = alive;
+        snap.count = count;
         control.add_scanned(snap.bytes.len() as u64);
     }
-    out.sort_unstable_by_key(|m| m.address);
-    out
+    snaps.retain(|s| s.count > 0);
 }
 
 #[cfg(test)]
@@ -910,6 +960,67 @@ mod tests {
         s.next_scan(&mem, Compare::Changed).unwrap();
         assert_eq!(addresses(&s), [HEAP + 0x100, HEAP + 0x5000]);
         assert_eq!(s.matches()[1].previous, ScanValue::I32(7));
+    }
+
+    /// "Unchanged" right after an unknown-value scan keeps nearly every slot.
+    /// Listing them all took 24 bytes a slot, so a 4 GB game ran the machine out
+    /// of memory; capping the list instead would lose the value being hunted.
+    #[test]
+    fn narrowing_an_unknown_scan_never_lists_more_than_the_cap() {
+        let size = MAX_SCAN_MATCHES + 3 * SCAN_CHUNK_SIZE;
+        let mem = MockMemory::new(HEAP, size);
+        let hunted = HEAP + size as u64 - 1;
+        let mut s = ScanSession::first_scan(&mem, ValueType::I8, Compare::Unknown).unwrap();
+        assert_eq!(s.len(), size);
+
+        mem.poke(HEAP + 5, &[1]);
+        s.next_scan(&mem, Compare::Unchanged).unwrap();
+        assert_eq!(s.len(), size - 1);
+        assert!(matches!(s.results, Results::Snapshot(_)));
+        assert_eq!(s.display_matches()[5].address, HEAP + 6);
+
+        // The slot dropped above changes again, and must stay dropped.
+        mem.poke(HEAP + 5, &[2]);
+        mem.poke(HEAP + 70, &[3]);
+        mem.poke(hunted, &[4]);
+        s.next_scan(&mem, Compare::Increased).unwrap();
+        assert_eq!(addresses(&s), [HEAP + 70, hunted]);
+        assert!(matches!(s.results, Results::List(_)));
+
+        // Relative to the last scan, not the first.
+        mem.poke(hunted, &[3]);
+        s.next_scan(&mem, Compare::Decreased).unwrap();
+        assert_eq!(addresses(&s), [hunted]);
+    }
+
+    /// Cancelling used to keep only what had been compared so far, so a scan
+    /// stopped early threw the candidates away.
+    #[test]
+    fn cancelling_a_next_scan_keeps_what_it_had_not_compared() {
+        let mem = MockMemory::new(HEAP, 0x4000);
+        let stop = ScanControl::new();
+        stop.request_cancel();
+        for first in [Compare::Unknown, exact(0)] {
+            let mut s = ScanSession::first_scan(&mem, ValueType::I32, first).unwrap();
+            s.next_scan_with(&mem, exact(1), &stop).unwrap();
+            assert_eq!(s.len(), 0x1000);
+            assert_eq!(s.scan_count(), 1);
+        }
+    }
+
+    #[test]
+    fn a_snapshot_yields_only_the_slots_still_alive() {
+        for slots in [0, 1, 63, 64, 65, 200] {
+            let mut snap = Snapshot::new(HEAP, vec![7; slots * 4 + 3], ValueType::I32);
+            let at = |s: &Snapshot| -> Vec<u64> {
+                (s.matches(ValueType::I32).map(|m| (m.address - HEAP) / 4)).collect()
+            };
+            assert_eq!(snap.count, slots);
+            assert_eq!(at(&snap), (0..slots as u64).collect::<Vec<_>>());
+            snap.alive.iter_mut().for_each(|w| *w &= 1 << 63);
+            let last_of_each: Vec<u64> = (63..slots as u64).step_by(64).collect();
+            assert_eq!(at(&snap), last_of_each);
+        }
     }
 
     /// A first scan lists the regions, then reads them; a page freed in between

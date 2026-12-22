@@ -151,6 +151,31 @@ impl GameGeneApp {
         }
     }
 
+    /// The addresses the results list shows, and how many candidates pass
+    /// `filter` in all.
+    ///
+    /// Kept until the filter or the candidates change: a filter has to look at
+    /// every candidate, and an unknown-value scan has tens of millions, so doing
+    /// it for each frame froze the window.
+    pub(super) fn shown_results(&mut self, filter: ResultFilter) -> (Arc<[u64]>, usize) {
+        let Some(session) = self.scan.session.as_ref() else {
+            return (Arc::new([]), 0);
+        };
+        match &self.scan.shown {
+            Some((f, addrs, count)) if *f == filter => (addrs.clone(), *count),
+            _ => {
+                let (matches, count) = if filter.is_active() {
+                    session.filtered_matches(&filter)
+                } else {
+                    (session.display_matches(), session.len())
+                };
+                let addrs: Arc<[u64]> = matches.iter().map(|m| m.address).collect();
+                self.scan.shown = Some((filter, addrs.clone(), count));
+                (addrs, count)
+            }
+        }
+    }
+
     /// The results filter row: an address window and a predicate on the value.
     /// Collapsed by default — it is a refinement, not part of the main flow.
     fn filter_bar(&mut self, ui: &mut egui::Ui) {
@@ -289,6 +314,9 @@ impl GameGeneApp {
             return;
         };
         self.scan.job = None;
+        // The only place a session is installed, so the only one where the list
+        // on screen can go stale.
+        self.scan.shown = None;
         match done {
             JobDone::First(result) => {
                 if cancelling {
@@ -678,25 +706,8 @@ impl GameGeneApp {
             self.filter_bar(ui);
 
             let filter = self.build_result_filter();
-            let (addrs, shown, total) = match self.scan.session.as_ref() {
-                Some(s) if filter.is_active() => {
-                    let (matches, kept) = s.filtered_matches(&filter);
-                    (
-                        matches.iter().map(|m| m.address).collect::<Vec<_>>(),
-                        kept,
-                        s.len(),
-                    )
-                }
-                Some(s) => (
-                    s.display_matches()
-                        .iter()
-                        .map(|m| m.address)
-                        .collect::<Vec<_>>(),
-                    s.len(),
-                    s.len(),
-                ),
-                None => (Vec::new(), 0, 0),
-            };
+            let total = self.scan.session.as_ref().map_or(0, ScanSession::len);
+            let (addrs, shown) = self.shown_results(filter);
             if !self.narrowing() {
                 ui.label(RichText::new(tr.no_scan).weak());
             } else if filter.is_active() {

@@ -152,6 +152,16 @@ breaking changes).
   theme.
 - **The top bar no longer draws over itself** in a narrow window or with a long
   game name: the tagline and the timer give way to the buttons.
+- **Narrowing an unknown-value scan no longer runs the PC out of memory.** The
+  first *Changed* or *Unchanged* after it (or *Drop fluctuating*) wrote out
+  every remaining candidate at 24 bytes each, so a 4 GB game needed about
+  32 GB. Candidates now stay in the captured memory with one bit apiece until
+  10 million or fewer are left: narrowing 256 MB peaks at 270 MB instead of
+  2 GB, and still without a limit that could drop the value you are after.
+- **Cancelling *Next scan* no longer throws candidates away.** It kept only
+  what had been compared by then; now whatever was not compared stays.
+- **The results filter no longer freezes the window** on a huge candidate list.
+  It looked at every candidate again for each frame.
 - **A second scan could drop the very address you were looking for.** Next scan
   re-reads nearby candidates in blocks of up to 64 KB, and `ReadProcessMemory`
   fails a whole request when any page in it is unmapped. A block that crossed

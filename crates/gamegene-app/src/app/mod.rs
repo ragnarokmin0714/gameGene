@@ -225,6 +225,9 @@ struct ScanPanel {
     /// huge integer (2135.0f shows as 1157984256). Rendering as Float turns the
     /// list back into numbers you recognize, without touching the session.
     display_as: Option<ValueType>,
+    /// What the results list shows: the filter it was made with, the addresses,
+    /// and how many candidates pass. See `shown_results`.
+    shown: Option<(ResultFilter, Arc<[u64]>, usize)>,
     // Results filter — a view over the candidates, not a narrowing step.
     addr_min: String,
     addr_max: String,
@@ -295,6 +298,7 @@ impl Default for ScanPanel {
             settle_left: 0,
             settle_next: None,
             display_as: None,
+            shown: None,
             addr_min: String::new(),
             addr_max: String::new(),
             filter_value: ValueFilter::default(),
@@ -811,6 +815,37 @@ mod tests {
             app.scan.mode == ScanMode::Decreased,
             "a mode the user picked must not be replaced while a scan is live"
         );
+    }
+
+    /// The filtered list is kept between frames, so it has to be made again when
+    /// the filter changes and when a scan changes the candidates.
+    #[test]
+    fn the_results_list_follows_the_filter_and_the_scan() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_session(&ctx);
+        let mem = Arc::new(MockMemory::new(BASE, 4096));
+        app.source = Some(mem.clone());
+        let window = |from: u64| ResultFilter {
+            addr_min: Some(from),
+            ..Default::default()
+        };
+
+        assert_eq!(app.shown_results(window(BASE)).1, 1024);
+        assert_eq!(app.shown_results(window(BASE + 4092)).1, 1);
+
+        mem.poke(BASE + 8, &5i32.to_le_bytes());
+        app.scan.mode = ScanMode::Changed;
+        app.do_next_scan();
+        for _ in 0..500 {
+            app.poll_scan_job();
+            if app.scan.job.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let (addrs, count) = app.shown_results(window(BASE + 4092));
+        assert_eq!((addrs.len(), count), (0, 0));
+        assert_eq!(app.shown_results(window(BASE)).0[..], [BASE + 8]);
     }
 
     /// After an unknown-value scan the carried-over mode is gone from the list,

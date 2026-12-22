@@ -332,10 +332,10 @@ save editor that knows any particular game.
   cores (`parallel_collect`, 0.14.0) and monomorphized per value type, so the
   remaining win is per-core throughput. The byte/text finder already gets this
   from `memchr`; the value scan does not.
-- **Page-granular retry in the *scan* loop.** `read_prefix` (0.21.1) fixed the
-  windowed readers and `find_near` (0.18.0) the group rescan, but
-  `parallel_collect` still skips a whole 4 MiB chunk when a read fails, so a
-  single bad page can cost every candidate behind it.
+- **Page-granular retry in the pointer scan and the byte/text finder.** The
+  value and group scans read around an unmapped page since 0.23.0-rc.3
+  (`read_spans`); `pointer.rs` and `find.rs` still skip a whole 4 MiB chunk when
+  one read fails.
 
 ## Platform / robustness
 
