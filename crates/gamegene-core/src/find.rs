@@ -97,12 +97,11 @@ pub fn preview(bytes: &[u8], style: PreviewStyle, max_chars: usize) -> String {
             .map(printable)
             .collect(),
         PreviewStyle::Text(TextEncoding::Utf16Le) => bytes
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .take(max_chars)
-            .map(|c| {
-                char::from_u32(u16::from_le_bytes([c[0], c[1]]) as u32)
-                    .map_or(NON_PRINTABLE, printable)
-            })
+            .map(|c| char::from_u32(u16::from_le_bytes(*c) as u32).map_or(NON_PRINTABLE, printable))
             .collect(),
     }
 }
