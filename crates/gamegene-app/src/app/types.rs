@@ -52,21 +52,12 @@ pub(super) struct TypesPanel {
     pub anchor: usize,
 }
 
-/// Where a Unity game's `Managed` folder would be for each executable among
-/// the process's modules: `<dir>/<exe stem>_Data/Managed`. Candidates only;
-/// the caller checks which one exists.
+/// Where a Unity game's `Managed` folder would be. Candidates only; the caller
+/// checks which one exists.
 pub(super) fn managed_dir_candidates(modules: &[ModuleInfo]) -> Vec<PathBuf> {
-    modules
-        .iter()
-        .filter_map(|m| {
-            let path = Path::new(&m.path);
-            let ext = path.extension()?.to_str()?;
-            if !ext.eq_ignore_ascii_case("exe") {
-                return None;
-            }
-            let stem = path.file_stem()?.to_str()?;
-            Some(path.parent()?.join(format!("{stem}_Data")).join("Managed"))
-        })
+    prefs::unity_data_dirs(modules)
+        .into_iter()
+        .map(|dir| dir.join("Managed"))
         .collect()
 }
 

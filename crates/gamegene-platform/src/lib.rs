@@ -6,7 +6,8 @@
 //! (`/proc`) backend exists so the engine can be exercised end-to-end on a dev
 //! machine, and any other OS degrades gracefully to "no processes".
 
-use gamegene_core::{MemError, MemorySource};
+use gamegene_core::{MemError, MemorySource, PrefStore};
+use std::sync::Arc;
 
 /// A process the user could attach to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +55,37 @@ pub fn foreground_process() -> Option<ProcessInfo> {
 #[cfg(not(target_os = "windows"))]
 pub fn foreground_process() -> Option<ProcessInfo> {
     None
+}
+
+#[cfg(target_os = "windows")]
+mod prefs_win;
+
+/// Unity PlayerPrefs on this machine: the registry on Windows, and a store that
+/// says it is unsupported anywhere else.
+pub fn pref_store() -> Arc<dyn PrefStore> {
+    #[cfg(target_os = "windows")]
+    return Arc::new(prefs_win::RegistryPrefs);
+    #[cfg(not(target_os = "windows"))]
+    return Arc::new(no_prefs::NoPrefs);
+}
+
+#[cfg(not(target_os = "windows"))]
+mod no_prefs {
+    use gamegene_core::{PrefStore, PrefsError, PrefsLocation, RawPref};
+
+    pub struct NoPrefs;
+
+    impl PrefStore for NoPrefs {
+        fn list(&self, _: &PrefsLocation) -> Result<Vec<RawPref>, PrefsError> {
+            Err(PrefsError::Unsupported)
+        }
+        fn read(&self, _: &PrefsLocation, _: &[u16]) -> Result<Option<RawPref>, PrefsError> {
+            Err(PrefsError::Unsupported)
+        }
+        fn write(&self, _: &PrefsLocation, _: &RawPref) -> Result<(), PrefsError> {
+            Err(PrefsError::Unsupported)
+        }
+    }
 }
 
 /// Fallback for unsupported platforms (e.g. macOS): nothing to attach to.

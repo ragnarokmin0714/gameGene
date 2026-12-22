@@ -10,6 +10,7 @@ impl GameGeneApp {
                 self.attach.name = format!("{name} ({pid})");
                 self.attach.game = name.clone();
                 self.scan.session = None;
+                self.prefs.attached_to(&name);
                 self.status = format!("Attached to {name} (pid {pid})");
             }
             Err(e) => {

@@ -44,6 +44,31 @@ pub enum TableError {
     Version { found: u32, supported: u32 },
 }
 
+/// Failures raised while reading or editing a game's PlayerPrefs.
+#[derive(Error, Debug, PartialEq, Eq, Clone)]
+pub enum PrefsError {
+    #[error("`{0}` cannot be a company or product name")]
+    BadLocation(String),
+
+    #[error("this system has no PlayerPrefs store this build can read")]
+    Unsupported,
+
+    #[error("the registry has no key `{0}`")]
+    NoSuchKey(String),
+
+    #[error("the value is gone or changed type since it was listed; read the list again")]
+    Gone,
+
+    #[error("`{0}` is not a value of this type")]
+    BadValue(String),
+
+    #[error("this value is not in a form Unity writes, so it is shown but not edited")]
+    NotEditable,
+
+    #[error("registry error: {0}")]
+    Os(String),
+}
+
 /// Failures raised while parsing a managed assembly's CLI metadata.
 ///
 /// Every variant is a *file* problem, never an OS one — this parser is handed a

@@ -3,11 +3,24 @@
 Planned work, so a future version bump can be decided from one document.
 Shipped changes are recorded in [CHANGELOG.md](CHANGELOG.md), not here.
 
-## Next up — checks owed on 0.23.0-rc.3 (needs the Windows machine)
+## Next up — checks owed on 0.23.0-rc.4 (needs the Windows machine)
 
 Nothing below can be verified on the headless dev box, and 0.23.0 final waits
 on it. The build is the published pre-release
-`gamegene-0.23.0-rc.3-windows-x86_64.zip`.
+`gamegene-0.23.0-rc.4-windows-x86_64.zip`.
+
+**PlayerPrefs window**, on a Unity game that keeps its stats there. The registry
+code has only run against a scratch key in CI, so all of this is a first:
+
+- [ ] *Detect* reads the company and game name from `app.info`, and the list
+      shows readable names, including any that are not ASCII.
+- [ ] Searching for the amount on screen finds the entry.
+- [ ] After a write: does the running game show it at once, after changing
+      screens, or only after a restart? Unity's documentation does not say.
+- [ ] Saving and loading in the game keeps the edited value.
+- [ ] *Undo* restores the value; double-clicking the backup `.reg` restores all.
+- [ ] A `float` entry reads as the right number. Unity stores one as eight bytes
+      under a type meant for four; the reader is written from that description.
 
 **Types window**, on a Mono game (one with a `<Game>_Data\Managed` folder):
 
@@ -25,7 +38,8 @@ on it. The build is the published pre-release
 
 **Next scan** (fixed after rc.2, reproduced only against simulated Windows
 reads): narrow a known value on a live game, and rescan an unchanged value; the
-count should barely move.
+count should barely move. Not on a game that keeps its stats in PlayerPrefs:
+there, zero matches is the right answer.
 
 **Watchpoints**: the four checks listed under *Watchpoints* below.
 
@@ -36,6 +50,9 @@ three together show which feature moves the count:
 
 - v0.22.0 `785a4c1d9c66b8f51034772a2c086169bcc36af46d51c984c589a1eb4037b35b`
 - rc.1 `da30b4527c84940b10030c47e89e5a11a93b58a9646b1665e3ff1f1fa75ed6cc`
+
+rc.4 adds the registry calls of the PlayerPrefs window; if its count rises above
+rc.3's, those are why.
 
 **Bring back** (never into the repo, it is copyrighted): a copy of the game's
 `Managed` folder to re-measure with, and one from a single-player Mono game that

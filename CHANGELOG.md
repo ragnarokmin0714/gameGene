@@ -8,6 +8,25 @@ breaking changes).
 ## [Unreleased]
 
 ### Added
+- **A PlayerPrefs editor for Unity games (the *PlayerPrefs* window).** Some
+  games keep gold, HP and the like as *text* in Unity's PlayerPrefs, which on
+  Windows is the registry, and only turn it into a number for the instant they
+  need one. There is nothing in memory to find, so a scan always ends at zero
+  matches. Attach and press *Detect* (or type the company and game name, which
+  works with the game closed), search by name or by the amount on screen, and
+  write a new value.
+  - **Everything is backed up first.** Before the first edit, all of the
+    game's values are saved to a `.reg` file; double-clicking it puts them
+    back. If the backup cannot be written, nothing is edited. Each value also
+    has its own *Undo*.
+  - **It says when the game undoes an edit.** The selected value is read again
+    every second, so "nothing happened" and "the game wrote its own number
+    over it" no longer look the same. *Changed only* lists what differs since
+    the last read: spend some gold, read again, and there it is.
+  - **Only this game's own values can be reached**: its key under
+    `HKEY_CURRENT_USER\Software`, existing entries, same type. There is no way
+    to create or delete one. This is the first time GameGene uses the
+    registry; nothing is read or written until you press a button there.
 - **A type browser for Mono/Unity games (the *Types* window).** Attach to a
   Unity game and press *Detect*: GameGene finds the `<Game>_Data\Managed`
   folder next to the executable, reads the game's assemblies, and lists its

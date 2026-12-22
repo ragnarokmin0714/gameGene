@@ -15,7 +15,9 @@ use gamegene_core::structure::{dissect, infer_fields, Field, StrideOptions};
 use gamegene_core::table::{CheatTable, Locator, TableEntry};
 use gamegene_core::value::{ScanValue, ValueType};
 use gamegene_core::{read_prefix, MemorySource};
-use gamegene_platform::{attach, foreground_process, list_processes, ProcessInfo, BACKEND_NAME};
+use gamegene_platform::{
+    attach, foreground_process, list_processes, pref_store, ProcessInfo, BACKEND_NAME,
+};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -29,6 +31,7 @@ mod array;
 mod chrome;
 mod memview;
 mod pointer_job;
+mod prefs;
 mod process;
 mod scan;
 mod scan_job;
@@ -465,6 +468,7 @@ pub struct GameGeneApp {
     dissect: DissectPanel,
     watch: watch::WatchPanel,
     types: types::TypesPanel,
+    prefs: prefs::PrefsPanel,
 
     // Chrome and cross-cutting state. These stay flat because they have no
     // single panel: `status` is written from every subsystem, and the theme,
@@ -525,6 +529,7 @@ impl GameGeneApp {
             dissect: DissectPanel::default(),
             watch: watch::WatchPanel::default(),
             types: types::TypesPanel::default(),
+            prefs: prefs::PrefsPanel::new(pref_store(), eframe::storage_dir(APP_NAME)),
             source: None,
             scan_tab: ScanTab::default(),
             theme: saved.theme,
@@ -601,6 +606,7 @@ impl eframe::App for GameGeneApp {
         self.watch_window(ctx);
         self.struct_window(ctx);
         self.types_window(ctx);
+        self.prefs_window(ctx);
         self.confirm_add_window(ctx);
         self.confirm_clear_window(ctx);
         self.pointer_window(ctx);
