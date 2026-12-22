@@ -3,17 +3,18 @@
 Planned work, so a future version bump can be decided from one document.
 Shipped changes are recorded in [CHANGELOG.md](CHANGELOG.md), not here.
 
-## Next up — checks owed on 0.23.0-rc.2 (needs the Windows machine)
+## Next up — checks owed on 0.23.0-rc.3 (needs the Windows machine)
 
 Nothing below can be verified on the headless dev box, and 0.23.0 final waits
 on it. The build is the published pre-release
-`gamegene-0.23.0-rc.2-windows-x86_64.zip`.
+`gamegene-0.23.0-rc.3-windows-x86_64.zip`.
 
 **Types window**, on a Mono game (one with a `<Game>_Data\Managed` folder):
 
-- [ ] *Detect* finds the folder. Note the assembly and type counts, and
-      anything listed as not found.
-- [ ] A `MonoBehaviour` subclass shows offsets rather than a refusal.
+- [x] *Detect* finds the folder (rc.2: 154 assemblies, 10910 types, none
+      missing). A count of zero missing shows nothing at all, which read as
+      ambiguous: say "0" instead.
+- [x] A `MonoBehaviour` subclass shows offsets rather than a refusal (rc.2).
 - [ ] Find one plain field by scanning, pick its type, enter the address and
       choose that field as what the address is. The *other* fields' values
       should make sense. This is the first check against a live game.
@@ -21,6 +22,10 @@ on it. The build is the published pre-release
       note which setting matches. That is this game's layout order.
 - [ ] ＋ adds the field to the cheat table, and the entry reads and writes.
 - [ ] The window looks right in all three languages; no human has seen it yet.
+
+**Next scan** (fixed after rc.2, reproduced only against simulated Windows
+reads): narrow a known value on a live game, and rescan an unchanged value; the
+count should barely move.
 
 **Watchpoints**: the four checks listed under *Watchpoints* below.
 
