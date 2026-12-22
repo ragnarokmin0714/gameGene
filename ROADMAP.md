@@ -41,7 +41,18 @@ reads): narrow a known value on a live game, and rescan an unchanged value; the
 count should barely move. Not on a game that keeps its stats in PlayerPrefs:
 there, zero matches is the right answer.
 
-**Watchpoints**: the four checks listed under *Watchpoints* below.
+**Fixes that only a real game and window can confirm** (each has a test behind
+it, none has run on Windows by hand):
+
+- [ ] Freeze a value, minimise GameGene, play on: the value stays put.
+- [ ] Restart the game and attach again: raw addresses are no longer frozen, and
+      the status bar says so; a pinned entry still is.
+- [ ] An unknown-value scan, then *Unchanged*, on a game using several GB: memory
+      use hardly rises.
+
+**Watchpoints**: the two checks listed under *Watchpoints* below, and only once
+the Windows CI job is green: `watch_live` is what shows that stopping a watch
+leaves the target running. Save the game first all the same.
 
 **VirusTotal**: scan the zip and note the count, the engines and their labels.
 Look up the two older zips by SHA-256 for comparison. v0.22.0 has neither
@@ -51,8 +62,8 @@ three together show which feature moves the count:
 - v0.22.0 `785a4c1d9c66b8f51034772a2c086169bcc36af46d51c984c589a1eb4037b35b`
 - rc.1 `da30b4527c84940b10030c47e89e5a11a93b58a9646b1665e3ff1f1fa75ed6cc`
 
-rc.4 adds the registry calls of the PlayerPrefs window; if its count rises above
-rc.3's, those are why.
+rc.4 adds the registry calls of the PlayerPrefs window, and suspends threads to
+set their debug registers; if its count rises above rc.3's, those are why.
 
 **Bring back** (never into the repo, it is copyrighted): a copy of the game's
 `Managed` folder to re-measure with, and one from a single-player Mono game that
@@ -255,15 +266,13 @@ instructions that read/write it, to find the struct base and pointer path.
 **v1 shipped (Unreleased).** A `gamegene-core::watch` abstraction (DR7 assembly,
 hit aggregation, `module+offset` formatting — all unit-tested against no game);
 a Windows debugger loop in `gamegene-platform::watch_win` behind the
-`watchpoints` feature; an app panel opened from a cheat-table row. The sharp
-edges below were all handled: kill-on-exit disabled at attach, every thread
-(incl. later ones) armed, all debug events continued, and the feature gated off
-by default for the antivirus reason. **Verify on a live Windows target** before
-the flagship tag — this is the manual smoke test the design always required:
+`watchpoints` feature, which releases switch on; an app panel opened from a
+cheat-table row. `gamegene-platform/tests/watch_live.rs` runs in the Windows CI
+job against a second process: threads from before and after the attach are both
+seen, at an address inside the module, while they write in a tight loop, and the
+process survives five stops. **Still to check on a real game** before 0.23.0:
 - watch a value known to change; hits list `module+offset`;
-- a value written by a thread *created after attach* still registers;
-- stop, and the game keeps running (kill-on-exit off, registers cleared);
-- watching a per-frame value does not deadlock the game (every event continued).
+- stop, and the game keeps running.
 
 Remaining:
 

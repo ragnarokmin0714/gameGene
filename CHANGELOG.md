@@ -128,14 +128,15 @@ breaking changes).
     "hacking tool" signal to antivirus than plain RPM/WPM, so a build that does
     not want the feature does not carry it — the limitation is deliberate, like
     the `RegisterHotKey` ceiling.
-  - Detaching never takes the game down: `DebugSetProcessKillOnExit(FALSE)` is
-    set immediately after attach, and closing the window (or dropping the job)
-    stops the loop and detaches.
+  - Detaching must not take the game down: `DebugSetProcessKillOnExit(FALSE)` is
+    set immediately after attach, and stopping (or closing the window) clears
+    the debug registers of every thread before it detaches.
   - The portable half lives in `gamegene-core::watch` and is fully tested with
     no game running: DR7 assembly (including the out-of-order 8-byte length
     code), hit aggregation by instruction, alignment refusal, and
-    `module+offset` formatting. The Windows debugger glue is the only part that
-    needs a live target — a manual smoke test is listed in the ROADMAP.
+    `module+offset` formatting. The Windows debugger glue is tested in CI on
+    another process: the test watches a value that several threads keep
+    writing, stops, and checks the process lives on.
 
 ### Changed
 - **The two "Claude" themes are now called "Warm" and "Warm Dark".** Colours and
@@ -152,6 +153,14 @@ breaking changes).
   theme.
 - **The top bar no longer draws over itself** in a narrow window or with a long
   game name: the tagline and the timer give way to the buttons.
+- ***Find what accesses this* could not find anything, and stopping it could
+  crash the game** (0.23.0-rc.1 to rc.3). Windows refuses the debug-register
+  call unless its data sits on a 16-byte boundary, which the bindings do not
+  ensure and nothing reported; the instruction address would have read as 0;
+  and the registers were left set on detach, where the next access raises an
+  exception with no debugger left to handle it. If no thread can be watched, the
+  window now says why. It also watches the *attached* process: it used whichever
+  row was highlighted in the list.
 - **Freezing goes on while GameGene is minimised.** It ran with the drawing of
   the window, which stops when there is no window to draw, so a frozen value
   thawed the moment you went back to a full-screen game. It has its own thread

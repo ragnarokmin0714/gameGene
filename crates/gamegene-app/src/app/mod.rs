@@ -761,6 +761,12 @@ mod tests {
 
     const BASE: u64 = 0x10_000;
 
+    /// A pid for the watch tests, which on Windows really try to attach a
+    /// debugger to it: this process, because no process can debug itself.
+    fn unwatchable() -> Option<u32> {
+        Some(std::process::id())
+    }
+
     /// An app with a mock process attached and one finished scan, so the panel
     /// has a candidate set to narrow.
     fn app_with_session(ctx: &egui::Context) -> GameGeneApp {
@@ -1072,15 +1078,14 @@ mod tests {
             .all(|pth| pth.resolve(app.source.as_deref().unwrap()) == Some(target)));
     }
 
-    /// The watchpoint window opens where it is aimed and paints without a
-    /// backend. On this Linux build the worker reports "unsupported", and the
-    /// panel must surface that rather than sitting blank or panicking — the
-    /// window is deliberately not compiled out off Windows.
+    /// The watchpoint window opens where it is aimed, and when the watch cannot
+    /// run — no backend in this build, or the process refuses a debugger — it
+    /// says so rather than sitting blank. It is not compiled out off Windows.
     #[test]
-    fn the_watch_window_opens_and_reports_no_backend() {
+    fn the_watch_window_opens_and_says_why_it_cannot_watch() {
         let ctx = egui::Context::default();
         let mut app = app_with_session(&ctx);
-        app.attach.pid = Some(1234);
+        app.attach.pid = unwatchable();
 
         app.open_watch_at(BASE);
         assert!(app.watch.show);
@@ -1098,12 +1103,17 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
+        let reason = if cfg!(all(target_os = "windows", feature = "watchpoints")) {
+            "DebugActiveProcess"
+        } else {
+            "watchpoints"
+        };
         assert!(
             app.watch
                 .error
                 .as_deref()
-                .is_some_and(|e| e.contains("watchpoints")),
-            "off-Windows the panel must explain the missing backend, got {:?}",
+                .is_some_and(|e| e.contains(reason)),
+            "the panel must explain itself, got {:?}",
             app.watch.error
         );
     }
@@ -1114,7 +1124,7 @@ mod tests {
     fn the_watch_panel_refuses_a_misaligned_address() {
         let ctx = egui::Context::default();
         let mut app = app_with_session(&ctx);
-        app.attach.pid = Some(1234);
+        app.attach.pid = unwatchable();
         app.open_watch_at(BASE);
         // A 4-byte watch on a 2-aligned address cannot be armed.
         app.watch.addr_input = format!("{:X}", BASE + 2);
@@ -1135,7 +1145,7 @@ mod tests {
     fn closing_the_watch_window_drops_the_job() {
         let ctx = egui::Context::default();
         let mut app = app_with_session(&ctx);
-        app.attach.pid = Some(1234);
+        app.attach.pid = unwatchable();
         app.open_watch_at(BASE);
         app.start_watch();
         // Simulate the window's close box.

@@ -6,44 +6,51 @@
 //!    watched addresses go into DR0–DR3 and DR7 enables them
 //!    (`SetThreadContext` with `CONTEXT_DEBUG_REGISTERS`).
 //! 3. A hardware data breakpoint raises `EXCEPTION_SINGLE_STEP`; the debug loop
-//!    catches it, and the faulting thread's `Rip` is the instruction just past
-//!    the access. Fold it into a [`WatchLog`] by site.
-//! 4. On stop, clear the debug registers and `DebugActiveProcessStop` so the
-//!    game keeps running.
+//!    catches it, and the exception's address is the instruction just past the
+//!    access. The app folds it into a `WatchLog` by site.
+//! 4. On stop, clear the debug registers of every thread, then
+//!    `DebugActiveProcessStop`. In that order: the registers belong to the
+//!    threads and outlive the debugger, so the next access after a bare detach
+//!    raises an exception that nobody is there to handle, and the game dies.
 //!
-//! Only compiled on Windows, and — like the rest of this crate — not exercised
-//! by the Linux CI here. The portable half (DR7 assembly, hit aggregation,
-//! address formatting) lives in `gamegene_core::watch` and *is* tested; this
-//! file is the OS glue that has to be read on the target.
-//!
-//! **Live-target manual test** (from the ROADMAP's sharp edges):
-//! - attach, watch a value known to change, confirm hits list `module+offset`;
-//! - spawn-thread coverage: a value written by a thread created after attach
-//!   must still register (that is what `CREATE_THREAD_DEBUG_EVENT` handling is
-//!   for);
-//! - stop, and confirm the game keeps running (kill-on-exit disabled, registers
-//!   cleared);
-//! - detune: watching a per-frame value should not deadlock the game (every
-//!   debug event is continued, including ones we do not care about).
+//! The portable half (DR7 assembly, hit aggregation, address formatting) lives
+//! in `gamegene_core::watch`. This half is tested on Windows against a real
+//! process by `tests/watch_live.rs`, which CI runs.
 
+use std::collections::HashSet;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gamegene_core::watch::{DebugRegs, WatchControl, WatchRequest};
 
-use windows::Win32::Foundation::{CloseHandle, BOOL, DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED};
+use windows::core::{Error, Result as WinResult};
+use windows::Win32::Foundation::{
+    CloseHandle, BOOL, DBG_CONTINUE, DBG_EXCEPTION_NOT_HANDLED, HANDLE, NTSTATUS,
+};
 use windows::Win32::System::Diagnostics::Debug::{
     ContinueDebugEvent, DebugActiveProcess, DebugActiveProcessStop, DebugSetProcessKillOnExit,
-    GetThreadContext, SetThreadContext, WaitForDebugEvent, CONTEXT, CONTEXT_DEBUG_REGISTERS_AMD64,
+    SetThreadContext, WaitForDebugEvent, CONTEXT, CONTEXT_DEBUG_REGISTERS_AMD64,
     CREATE_PROCESS_DEBUG_EVENT, CREATE_THREAD_DEBUG_EVENT, DEBUG_EVENT, EXCEPTION_DEBUG_EVENT,
-    EXIT_PROCESS_DEBUG_EVENT, EXIT_THREAD_DEBUG_EVENT,
+    EXIT_PROCESS_DEBUG_EVENT, EXIT_THREAD_DEBUG_EVENT, LOAD_DLL_DEBUG_EVENT,
 };
-use windows::Win32::System::Threading::{OpenThread, THREAD_GET_CONTEXT, THREAD_SET_CONTEXT};
+use windows::Win32::System::Threading::{
+    OpenThread, ResumeThread, SuspendThread, THREAD_SET_CONTEXT, THREAD_SUSPEND_RESUME,
+};
 
-/// `EXCEPTION_SINGLE_STEP` — the code a hardware data/exec breakpoint raises.
-/// (Named as an `NTSTATUS` in the SDK headers; the value is what lands in the
-/// debug event's exception record.)
+/// The codes a hardware breakpoint and an `int3` raise, as they appear in the
+/// debug event's exception record.
 const EXCEPTION_SINGLE_STEP: u32 = 0x8000_0004;
+const EXCEPTION_BREAKPOINT: u32 = 0x8000_0003;
+
+/// How long one wait for a debug event lasts, so the stop flag is honoured even
+/// when the target is quiet and raises none.
+const WAIT_MS: u32 = 100;
+
+/// After the registers are cleared, how long without an event means that every
+/// hit made before then has been collected, and when to give up waiting for it.
+const QUIET_MS: u32 = 20;
+const QUIET_LIMIT: Duration = Duration::from_secs(1);
 
 /// One accumulated hit, streamed to the app: the instruction address and the
 /// thread that hit it. Aggregation into a `WatchLog` happens on the app side so
@@ -56,162 +63,196 @@ pub struct RawHit {
 /// Run the watch loop until `control` is asked to stop. Blocking — the caller
 /// runs it on its own thread and holds the other end of `control` and `hits`.
 ///
-/// Returns `Err` only for a setup failure (cannot attach); a clean stop is
-/// `Ok(())`. The target is always detached and left running on the way out,
-/// including on the error paths, so a failed watch never kills the game.
+/// Returns `Err` when the target cannot be watched; a clean stop is `Ok(())`.
+/// The target is always detached and left running on the way out, including on
+/// the error paths, so a failed watch never kills the game.
 pub fn run_watch(
     pid: u32,
     requests: Vec<WatchRequest>,
     control: Arc<WatchControl>,
     hits: Sender<RawHit>,
 ) -> Result<(), String> {
-    // The requests never change during a run, so assemble the register values
-    // once in the tested portable code and reuse them for every thread.
-    let regs = DebugRegs::arm(&requests);
-
-    unsafe {
+    let attached = unsafe {
         DebugActiveProcess(pid).map_err(|e| format!("DebugActiveProcess failed: {e}"))?;
-        // Detaching must NOT take the game down with us — the single most
-        // important call in this file. Do it immediately after attach so any
-        // early return below already has it in force.
-        let _ = DebugSetProcessKillOnExit(BOOL(0));
-    }
+        // By default the target dies with its debugger, so this has to be in
+        // force before anything else happens.
+        DebugSetProcessKillOnExit(BOOL(0))
+    };
 
-    let result = watch_loop(pid, &regs, &control, &hits);
-
-    unsafe {
-        // Best-effort teardown: detach so the game keeps running. Clearing the
-        // debug registers happens per-thread as EXIT_THREAD / on the final
-        // sweep; DebugActiveProcessStop alone also drops the breakpoints the
-        // kernel set on our behalf.
-        let _ = DebugActiveProcessStop(pid);
+    let mut watch = Watch {
+        // The requests never change during a run, so the register values are
+        // assembled once, in the tested portable code, for every thread.
+        regs: DebugRegs::arm(&requests),
+        control: &control,
+        hits: &hits,
+        armed: HashSet::new(),
+        failed: None,
+        seen_attach_break: false,
+        over: false,
+    };
+    let result = match attached {
+        Ok(()) => watch.run(),
+        Err(e) => Err(format!("DebugSetProcessKillOnExit failed: {e}")),
+    };
+    watch.disarm();
+    let detached = unsafe { DebugActiveProcessStop(pid) };
+    match detached {
+        Err(e) if !watch.over => result.and(Err(format!("DebugActiveProcessStop failed: {e}"))),
+        _ => result,
     }
-    result
 }
 
-/// The blocking wait/continue loop, split out so `run_watch` always reaches its
-/// detach code regardless of how this returns.
-fn watch_loop(
-    pid: u32,
-    regs: &DebugRegs,
-    control: &WatchControl,
-    hits: &Sender<RawHit>,
-) -> Result<(), String> {
-    // A short timeout rather than INFINITE so the stop flag is honoured even
-    // when the target is quiet and raising no events.
-    const WAIT_MS: u32 = 100;
+struct Watch<'a> {
+    regs: DebugRegs,
+    control: &'a WatchControl,
+    hits: &'a Sender<RawHit>,
+    /// Threads whose debug registers are set, and so have to be cleared.
+    armed: HashSet<u32>,
+    /// Why the last thread could not be armed.
+    failed: Option<Error>,
+    /// Whether the `int3` that attaching itself causes has been seen.
+    seen_attach_break: bool,
+    /// The target exited, so there is nothing left to clear or detach from.
+    over: bool,
+}
 
-    loop {
-        if control.is_stopped() {
-            return Ok(());
+impl Watch<'_> {
+    fn run(&mut self) -> Result<(), String> {
+        while !self.control.is_stopped() && !self.over {
+            self.step(WAIT_MS);
+            // The threads that already existed are all reported before the
+            // attach breakpoint. Without one armed nothing could ever be found,
+            // and an empty list would look like "nobody touches this address".
+            if let (true, true, Some(e)) =
+                (self.seen_attach_break, self.armed.is_empty(), &self.failed)
+            {
+                return Err(format!("cannot set a hardware breakpoint: {e}"));
+            }
         }
+        Ok(())
+    }
 
+    /// Wait for one debug event, act on it, and let the target go on. Returns
+    /// whether there was one.
+    fn step(&mut self, wait_ms: u32) -> bool {
         let mut event = DEBUG_EVENT::default();
-        let got = unsafe { WaitForDebugEvent(&mut event, WAIT_MS) };
-        if got.is_err() {
-            // Timed out with no event: loop back and re-check the stop flag.
-            continue;
+        if unsafe { WaitForDebugEvent(&mut event, wait_ms) }.is_err() {
+            return false;
         }
+        let disposition = self.handle(&event);
+        // EVERY event must be continued or the target hangs.
+        let _ = unsafe { ContinueDebugEvent(event.dwProcessId, event.dwThreadId, disposition) };
+        true
+    }
 
-        let mut disposition = DBG_CONTINUE;
+    fn handle(&mut self, event: &DEBUG_EVENT) -> NTSTATUS {
+        let thread_id = event.dwThreadId;
         match event.dwDebugEventCode {
-            // First event, and every thread born after attach: program the
-            // debug registers so a thread created later is watched too.
-            CREATE_PROCESS_DEBUG_EVENT | CREATE_THREAD_DEBUG_EVENT => {
-                arm_thread(event.dwThreadId, regs);
+            CREATE_PROCESS_DEBUG_EVENT => {
+                close(unsafe { event.u.CreateProcessInfo.hFile });
+                self.arm(thread_id);
             }
-            EXIT_THREAD_DEBUG_EVENT => { /* nothing to do; the thread is gone */ }
-            EXIT_PROCESS_DEBUG_EVENT => {
-                // The game closed under us. Nothing left to watch.
-                return Ok(());
+            CREATE_THREAD_DEBUG_EVENT => self.arm(thread_id),
+            // Ids are reused, so a dead thread must not stay listed.
+            EXIT_THREAD_DEBUG_EVENT => {
+                self.armed.remove(&thread_id);
             }
+            EXIT_PROCESS_DEBUG_EVENT => self.over = true,
+            LOAD_DLL_DEBUG_EVENT => close(unsafe { event.u.LoadDll.hFile }),
             EXCEPTION_DEBUG_EVENT => {
-                let rec = unsafe { event.u.Exception.ExceptionRecord };
-                if rec.ExceptionCode.0 as u32 == EXCEPTION_SINGLE_STEP {
-                    // Our breakpoint. Report the site; the CPU has already
-                    // completed the access, so Rip is the next instruction.
-                    if let Some(rip) = thread_rip(event.dwThreadId) {
-                        control.note_hit();
-                        // A dead receiver means the app dropped the watch —
-                        // stop rather than spin reporting into the void.
-                        if hits
-                            .send(RawHit {
-                                rip,
-                                thread_id: event.dwThreadId,
-                            })
-                            .is_err()
-                        {
-                            return Ok(());
+                let exception = unsafe { event.u.Exception.ExceptionRecord };
+                match exception.ExceptionCode.0 as u32 {
+                    EXCEPTION_SINGLE_STEP => {
+                        self.control.note_hit();
+                        let hit = RawHit {
+                            rip: exception.ExceptionAddress as u64,
+                            thread_id,
+                        };
+                        // A dead receiver means the app dropped the watch.
+                        if self.hits.send(hit).is_err() {
+                            self.control.request_stop();
                         }
                     }
-                } else {
-                    // Someone else's exception (the game's own __try/__except,
-                    // a first-chance access violation it handles): pass it back
-                    // unhandled so the game's handler runs, never swallow it.
-                    disposition = DBG_EXCEPTION_NOT_HANDLED;
+                    // Windows attaches by running an `int3` in the target. It is
+                    // ours; the game has no handler for it.
+                    EXCEPTION_BREAKPOINT if !self.seen_attach_break => {
+                        self.seen_attach_break = true;
+                    }
+                    // The game's own exception (a first-chance access violation
+                    // it handles): pass it back so its handler runs.
+                    _ => return DBG_EXCEPTION_NOT_HANDLED,
                 }
             }
-            _ => { /* load-dll, output-debug-string, rip: continue past them */ }
+            _ => {}
         }
+        DBG_CONTINUE
+    }
 
-        // EVERY event must be continued or the target hangs — including the
-        // ones ignored above.
-        unsafe {
-            let _ = ContinueDebugEvent(pid, event.dwThreadId, disposition);
+    /// Watch from one more thread. A no-op once stopped: a thread starts out
+    /// with clear registers.
+    fn arm(&mut self, thread_id: u32) {
+        if self.control.is_stopped() {
+            return;
         }
+        match set_debug_registers(thread_id, &self.regs) {
+            Ok(()) => {
+                self.armed.insert(thread_id);
+            }
+            Err(e) => self.failed = Some(e),
+        }
+    }
+
+    /// Clear every thread's debug registers, then take delivery of the hits
+    /// made before that. One left over would reach the game after the detach.
+    fn disarm(&mut self) {
+        // Keeps `arm` from setting the registers of a thread that starts now.
+        self.control.request_stop();
+        if self.over {
+            return;
+        }
+        for thread_id in std::mem::take(&mut self.armed) {
+            // Fails only for a thread that has just exited.
+            let _ = set_debug_registers(thread_id, &DebugRegs::default());
+        }
+        let limit = Instant::now() + QUIET_LIMIT;
+        while self.step(QUIET_MS) && !self.over && Instant::now() < limit {}
     }
 }
 
-/// Program `regs` into one thread's DR0–DR3/DR7.
-fn arm_thread(thread_id: u32, regs: &DebugRegs) {
-    with_thread_context(thread_id, THREAD_SET_CONTEXT | THREAD_GET_CONTEXT, |ctx| {
-        ctx.Dr0 = regs.dr[0];
-        ctx.Dr1 = regs.dr[1];
-        ctx.Dr2 = regs.dr[2];
-        ctx.Dr3 = regs.dr[3];
-        ctx.Dr7 = regs.dr7;
-        true // write it back
-    });
+/// Close the image file handle that comes with a debug event. Attaching reports
+/// every loaded module, so leaving them open leaks hundreds per watch.
+fn close(file: HANDLE) {
+    if !file.is_invalid() {
+        let _ = unsafe { CloseHandle(file) };
+    }
 }
 
-/// The faulting thread's instruction pointer, or `None` if its context could
-/// not be read.
-fn thread_rip(thread_id: u32) -> Option<u64> {
-    let mut out = None;
-    with_thread_context(thread_id, THREAD_GET_CONTEXT, |ctx| {
-        out = Some(ctx.Rip);
-        false // read only, do not write back
-    });
-    out
-}
+/// `SetThreadContext` refuses a context that is not 16-byte aligned, and the
+/// bindings do not declare that it has to be.
+#[repr(C, align(16))]
+struct AlignedContext(CONTEXT);
 
-/// Open one thread, load its debug-register context, hand it to `f`, and write
-/// it back when `f` returns `true`. Centralizes the OpenThread/Close and the
-/// `CONTEXT_DEBUG_REGISTERS` flag so the two callers cannot get them subtly
-/// different.
-fn with_thread_context(
-    thread_id: u32,
-    access: windows::Win32::System::Threading::THREAD_ACCESS_RIGHTS,
-    f: impl FnOnce(&mut CONTEXT) -> bool,
-) {
-    let handle = match unsafe { OpenThread(access, false, thread_id) } {
-        Ok(h) => h,
-        Err(_) => return,
-    };
-    let mut ctx = CONTEXT {
+/// Set one thread's DR0–DR3 and DR7, and nothing else of its state.
+fn set_debug_registers(thread_id: u32, regs: &DebugRegs) -> WinResult<()> {
+    let mut context = AlignedContext(CONTEXT {
         ContextFlags: CONTEXT_DEBUG_REGISTERS_AMD64,
         ..Default::default()
-    };
+    });
+    let ctx = &mut context.0;
+    [ctx.Dr0, ctx.Dr1, ctx.Dr2, ctx.Dr3] = regs.dr;
+    ctx.Dr7 = regs.dr7;
+
     unsafe {
-        if GetThreadContext(handle, &mut ctx).is_ok() {
-            let ctx_flags = ctx.ContextFlags;
-            if f(&mut ctx) {
-                // Re-assert the flags GetThreadContext may have widened, so we
-                // only write the debug-register fields back.
-                ctx.ContextFlags = ctx_flags;
-                let _ = SetThreadContext(handle, &ctx);
-            }
-        }
-        let _ = CloseHandle(handle);
+        let thread = OpenThread(THREAD_SET_CONTEXT | THREAD_SUSPEND_RESUME, false, thread_id)?;
+        // Setting the context of a running thread is undefined.
+        let result = if SuspendThread(thread) == u32::MAX {
+            Err(Error::from_win32())
+        } else {
+            let result = SetThreadContext(thread, &context.0);
+            ResumeThread(thread);
+            result
+        };
+        let _ = CloseHandle(thread);
+        result
     }
 }
