@@ -136,15 +136,6 @@ impl GameGeneApp {
                         .weak()
                         .small(),
                 );
-                ui.label(RichText::new(tr.tagline).weak());
-                ui.label(
-                    RichText::new(format!(
-                        "{}{}",
-                        tr.uptime_prefix,
-                        fmt_hms(self.started.elapsed())
-                    ))
-                    .weak(),
-                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.toggle_value(&mut self.show_settings, tr.settings);
                     ui.toggle_value(&mut self.types.show, tr.types_view);
@@ -188,14 +179,22 @@ impl GameGeneApp {
                                 tr.theme_warm_dark,
                             );
                         });
-                    if self.source.is_some() {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(52, 199, 89),
-                            format!("• {}", self.attach.name),
-                        );
+                    let attached = if self.source.is_some() {
+                        RichText::new(format!("• {}", self.attach.name))
+                            .color(egui::Color32::from_rgb(52, 199, 89))
                     } else {
-                        ui.label(RichText::new(tr.not_attached).weak());
-                    }
+                        RichText::new(tr.not_attached).weak()
+                    };
+                    ui.add(egui::Label::new(attached).truncate());
+
+                    // Decoration goes last, in the room the controls leave:
+                    // drawn first, it ended up underneath them.
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        let uptime = fmt_hms(self.started.elapsed());
+                        for text in [tr.tagline.into(), format!("{}{uptime}", tr.uptime_prefix)] {
+                            label_if_it_fits(ui, text);
+                        }
+                    });
                 });
             });
             ui.add_space(4.0);
@@ -205,6 +204,16 @@ impl GameGeneApp {
             ui.label(&self.status);
             ui.add_space(2.0);
         });
+    }
+}
+
+/// A weak label, or nothing when the row has no room left for all of it.
+fn label_if_it_fits(ui: &mut egui::Ui, text: String) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let color = ui.visuals().weak_text_color();
+    let galley = ui.fonts(|f| f.layout_no_wrap(text, font, color));
+    if galley.size().x <= ui.available_width() {
+        ui.label(galley);
     }
 }
 

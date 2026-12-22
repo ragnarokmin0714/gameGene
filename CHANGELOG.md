@@ -127,6 +127,12 @@ breaking changes).
   same Toolhelp snapshot entry the module list already read, so no new call.
 
 ### Fixed
+- **Headings were invisible on the light themes.** Panel titles and table
+  headers were drawn white on white. Selected tabs and rows, blue on blue in
+  the dark theme, are readable now too. A test checks the contrast of every
+  theme.
+- **The top bar no longer draws over itself** in a narrow window or with a long
+  game name: the tagline and the timer give way to the buttons.
 - **A second scan could drop the very address you were looking for.** Next scan
   re-reads nearby candidates in blocks of up to 64 KB, and `ReadProcessMemory`
   fails a whole request when any page in it is unmapped. A block that crossed
