@@ -125,6 +125,7 @@ impl MemorySource for LinuxProcess {
                     .to_string(),
                 base,
                 size: end - base,
+                path,
             })
             .collect()
     }

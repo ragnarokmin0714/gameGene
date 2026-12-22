@@ -8,6 +8,32 @@ breaking changes).
 ## [Unreleased]
 
 ### Added
+- **A type browser for Mono/Unity games (the *Types* window).** Attach to a
+  Unity game and press *Detect*: GameGene finds the `<Game>_Data\Managed`
+  folder next to the executable, reads the game's assemblies, and lists its
+  classes. Pick one to see every field with its real name, type and offset;
+  type an address — of the instance, or of any field you already found by
+  scanning — and each field's live value appears beside it, with a ＋ to add
+  it to the cheat table under its own name (`Player.gold`). "A record is 0x48
+  bytes and +0x38 looks like an `Int32`" becomes a named struct you can read.
+  - **Base classes and structs from other assemblies now resolve.** Nearly
+    every class a Unity game defines derives from `MonoBehaviour`, which
+    lives in `UnityEngine.CoreModule.dll`, and a `Vector3` or `DateTime`
+    field is stored inline with a size only its own assembly knows. The
+    reader now loads every assembly the game references from the same
+    folder, follows each reference to the assembly it names, and through
+    facades such as `netstandard` (which declare nothing and forward every
+    type elsewhere). These were 244 of the 260 types the single-assembly
+    reader could not lay out.
+  - **What is missing is named.** A type whose base needs a file that is not
+    in the folder says so — "needs UnityEngine.CoreModule.dll" — rather than
+    showing nothing; a generic type says it has no size until instantiated.
+  - **Loads on a background thread**, so a game with tens of megabytes of
+    assemblies does not freeze the window.
+  - **Still read-only and injection-free.** The only new thing the app does
+    is read `.dll` files from disk; the folder is found from the module list
+    the process attach already reads. No new Windows API, nothing run inside
+    the game.
 - **Class and field names — and their memory offsets — read out of a Mono/Unity
   assembly.** Structure dissection could say "a record is 0x48 bytes wide and
   the number at +0x38 looks like an `Int32`"; for a Mono game the real answer is
@@ -41,10 +67,10 @@ breaking changes).
   - **What cannot be derived is refused, never guessed.** A generic type, a
     base class or struct field from another assembly, an undecodable
     signature: each is a named error saying which type is missing, not a
-    plausible-looking wrong offset the user has no way to check. The 260 types
-    that do not lay out in that real assembly are almost all `MonoBehaviour`
-    subclasses, whose base lives in `UnityEngine.CoreModule.dll` — a companion
-    assembly the reader does not read yet, not an error in the reader.
+    plausible-looking wrong offset the user has no way to check. Of the 260
+    types that did not lay out from that assembly alone, 244 were
+    `MonoBehaviour` subclasses whose base lives in
+    `UnityEngine.CoreModule.dll` — which the type browser above now loads.
   - **No new OS surface.** The parser is handed a byte buffer and never opens
     a file, so it lives in `gamegene-core` under `unsafe_code = "forbid"` and
     adds nothing to the antivirus picture — the reason the ROADMAP chose static
@@ -95,10 +121,18 @@ breaking changes).
 ### Changed
 - `gamegene-platform` gains a `watchpoints` feature; `gamegene-app` forwards it
   as its own `watchpoints` feature. Neither is on by default.
+- `ModuleInfo` carries the module's full `path`. On Windows it comes from the
+  same Toolhelp snapshot entry the module list already read, so no new call.
 
 ### Fixed
 - Process list sorting used a double-allocating `sort_by`; now `sort_by_key`.
   (Only ever compiled on Windows, so CI's Linux clippy never flagged it.)
+- **A damaged assembly could abort the app.** The metadata reader trusted each
+  table's row count and reserved memory for that many rows before reading
+  them, so one corrupt count (four billion rows) was an allocation the process
+  could not survive. Row counts are now checked against the bytes actually
+  present, and a file that claims more is refused as truncated. Found by a new
+  test that flips every byte of a fixture assembly in turn.
 
 ## [0.22.0] - 2026-08-13
 

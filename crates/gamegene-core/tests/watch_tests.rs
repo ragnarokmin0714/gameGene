@@ -9,6 +9,7 @@ use gamegene_core::ModuleInfo;
 
 fn module(name: &str, base: u64, size: u64) -> ModuleInfo {
     ModuleInfo {
+        path: String::new(),
         name: name.to_string(),
         base,
         size,

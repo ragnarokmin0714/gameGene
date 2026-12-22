@@ -24,6 +24,10 @@ pub struct ModuleInfo {
     pub name: String,
     pub base: u64,
     pub size: u64,
+    /// The image's full path as the OS reports it, or empty when unknown. A
+    /// Unity game's `Managed` folder sits next to its executable, so this is
+    /// how the type browser finds the assemblies without asking.
+    pub path: String,
 }
 
 impl ModuleInfo {

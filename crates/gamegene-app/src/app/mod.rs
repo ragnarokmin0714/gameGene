@@ -33,6 +33,7 @@ mod process;
 mod scan;
 mod scan_job;
 mod table;
+mod types;
 mod watch;
 mod watch_job;
 
@@ -458,6 +459,7 @@ pub struct GameGeneApp {
     hex: HexView,
     dissect: DissectPanel,
     watch: watch::WatchPanel,
+    types: types::TypesPanel,
 
     // Chrome and cross-cutting state. These stay flat because they have no
     // single panel: `status` is written from every subsystem, and the theme,
@@ -517,6 +519,7 @@ impl GameGeneApp {
             hex: HexView::default(),
             dissect: DissectPanel::default(),
             watch: watch::WatchPanel::default(),
+            types: types::TypesPanel::default(),
             source: None,
             scan_tab: ScanTab::default(),
             theme: saved.theme,
@@ -592,6 +595,7 @@ impl eframe::App for GameGeneApp {
         self.hex_window(ctx);
         self.watch_window(ctx);
         self.struct_window(ctx);
+        self.types_window(ctx);
         self.confirm_add_window(ctx);
         self.confirm_clear_window(ctx);
         self.pointer_window(ctx);

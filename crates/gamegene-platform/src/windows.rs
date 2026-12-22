@@ -241,6 +241,9 @@ impl MemorySource for WindowsProcess {
                         name: wide_to_string(&entry.szModule),
                         base: entry.modBaseAddr as u64,
                         size: entry.modBaseSize as u64,
+                        // Same snapshot entry, no extra call: the module
+                        // walk already reports where each image lives.
+                        path: wide_to_string(&entry.szExePath),
                     });
                     if Module32NextW(snapshot, &mut entry).is_err() {
                         break;

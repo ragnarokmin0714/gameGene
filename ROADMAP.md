@@ -46,26 +46,34 @@ never appears in memory in plain form, so no predicate finds it — but its key
 sits in the adjacent field, and knowing the layout hands you both. The principle
 generalizes: when the value is hidden, go after the structure.
 
-**The reader is in (Unreleased): names, types, and offsets.**
+**The reader and the type browser are in (Unreleased).**
 `gamegene-core::metadata` walks the PE container to the CLI metadata, parses the
 `#~` table stream, decodes each field's signature, and computes the instance
 layout Mono would produce — object header, base-class fields first, per-field
 alignment, `[StructLayout]` packing / size / explicit offsets, `static` and
-`const` taking no slot. It is pure byte parsing over a caller-supplied buffer
-(no file is opened, so `gamegene-core` keeps its no-OS-calls property), tested
-against a synthetic assembly built in the test rather than a vendor `.dll`.
-Validated against a real Unity Mono game's `Assembly-CSharp.dll`: 791 types,
-4684 fields, **531 types laid out**.
+`const` taking no slot. An `AssemblySet` holds several assemblies at once and
+resolves each reference to the assembly it names, through facades' forwarders,
+so a `MonoBehaviour` subclass's base chain and an inline `Vector3` resolve. It is
+pure byte parsing over caller-supplied buffers (no file is opened, so
+`gamegene-core` keeps its no-OS-calls property), tested against synthetic
+assemblies built in the test rather than vendor `.dll`s. The app's *Types*
+window finds the game's `Managed` folder, loads it on a worker thread, and shows
+each type's fields with live values at an address.
+
+Validated so far against a real Unity Mono game's `Assembly-CSharp.dll` **on its
+own**: 791 types, 4684 fields, 531 laid out. The figure with the companion
+assemblies loaded is still to measure (`examples/dump_meta.rs` takes a whole
+`Managed` folder now).
 
 What is left:
 
-- **Companion assemblies — the biggest single win left.** 244 of the 260 types
-  that do not lay out are `MonoBehaviour` subclasses: their base chain runs into
-  `UnityEngine.CoreModule.dll`, so their own fields' offsets are unknown. The
-  parser can already read that file; what is missing is resolving a base across
-  more than one assembly. Nothing else about the design changes.
-- **Wire it into the dissection view**, and into the app: reading the `.dll` off
-  disk belongs in `gamegene-app`, not in core.
+- **Re-measure on a real `Managed` folder**, and check one known field's
+  address on a live game — which also settles the auto-layout question below.
+- **Name the columns in the array window.** The dissection view still guesses
+  types from the numbers; choosing a type from the browser for an array's
+  records would replace the guess with the layout.
+- **Expand an inline struct** in the field list (a `Vector3` shows as one row
+  with no value today).
 - **Generics** are still refused by name, per the sharp edge below.
 
 ### Sharp edge that stays open: which auto layout

@@ -35,6 +35,7 @@ impl MockMemory {
             name: name.to_string(),
             base,
             size,
+            path: String::new(),
         });
         self
     }
@@ -47,6 +48,7 @@ impl MockMemory {
             name: name.to_string(),
             base,
             size,
+            path: String::new(),
         });
         self
     }

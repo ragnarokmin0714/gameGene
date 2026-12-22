@@ -147,6 +147,7 @@ impl GameGeneApp {
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.toggle_value(&mut self.show_settings, tr.settings);
+                    ui.toggle_value(&mut self.types.show, tr.types_view);
                     ui.toggle_value(&mut self.dissect.show, tr.arr_view);
                     ui.toggle_value(&mut self.hex.show, tr.mem_view);
                     egui::ComboBox::from_id_source("lang")
