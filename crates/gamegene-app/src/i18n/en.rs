@@ -7,8 +7,8 @@ pub(super) static EN: Tr = Tr {
     theme_system: "System",
     theme_light: "Light",
     theme_dark: "Dark",
-    theme_claude: "Claude",
-    theme_claude_dark: "Claude Dark",
+    theme_warm: "Warm",
+    theme_warm_dark: "Warm Dark",
     not_attached: "• not attached",
 
     settings: "Settings",

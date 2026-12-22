@@ -7,8 +7,8 @@ pub(super) static ZH: Tr = Tr {
     theme_system: "跟隨系統",
     theme_light: "淺色",
     theme_dark: "深色",
-    theme_claude: "Claude",
-    theme_claude_dark: "Claude 深色",
+    theme_warm: "暖色",
+    theme_warm_dark: "暖色深色",
     not_attached: "• 未連接",
 
     settings: "設定",

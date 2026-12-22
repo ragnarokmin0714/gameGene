@@ -119,6 +119,8 @@ breaking changes).
     needs a live target — a manual smoke test is listed in the ROADMAP.
 
 ### Changed
+- **The two "Claude" themes are now called "Warm" and "Warm Dark".** Colours and
+  typeface are unchanged, and a theme you had already picked stays picked.
 - `gamegene-platform` gains a `watchpoints` feature; `gamegene-app` forwards it
   as its own `watchpoints` feature. Neither is on by default.
 - `ModuleInfo` carries the module's full `path`. On Windows it comes from the

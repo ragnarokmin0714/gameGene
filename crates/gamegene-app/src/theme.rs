@@ -2,7 +2,7 @@
 //! rounded, generously-spaced layout:
 //!
 //! - [`Skin::Apple`]: restrained soft neutrals with one blue accent.
-//! - [`Skin::Claude`]: warm cream / terracotta, echoing the Claude palette.
+//! - [`Skin::Warm`]: cream / terracotta by day, warm charcoal by night.
 
 use eframe::egui::{self, Color32, Rounding, Stroke, Visuals};
 
@@ -16,7 +16,7 @@ pub const CONTROL_HEIGHT: f32 = 28.0;
 #[derive(Clone, Copy, PartialEq)]
 pub enum Skin {
     Apple,
-    Claude,
+    Warm,
 }
 
 /// Resolved palette for one skin + mode.
@@ -61,8 +61,8 @@ fn palette(skin: Skin, dark: bool) -> Palette {
             btn_hover: rgb(244, 244, 247),
             text: None,
         },
-        (Skin::Claude, false) => Palette {
-            accent: rgb(204, 120, 92), // Claude terracotta
+        (Skin::Warm, false) => Palette {
+            accent: rgb(204, 120, 92), // terracotta
             panel: rgb(250, 249, 245), // warm cream
             window: rgb(255, 254, 250),
             extreme: rgb(255, 255, 255),
@@ -72,8 +72,8 @@ fn palette(skin: Skin, dark: bool) -> Palette {
             btn_hover: rgb(237, 234, 224),
             text: Some(rgb(61, 61, 58)),
         },
-        (Skin::Claude, true) => Palette {
-            accent: rgb(224, 122, 88), // Claude terracotta (dark)
+        (Skin::Warm, true) => Palette {
+            accent: rgb(224, 122, 88), // terracotta, lifted for the dark ground
             panel: rgb(48, 47, 44),    // warm charcoal — deliberately not black
             window: rgb(56, 54, 51),
             extreme: rgb(42, 41, 38),

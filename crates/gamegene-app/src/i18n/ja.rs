@@ -7,8 +7,8 @@ pub(super) static JA: Tr = Tr {
     theme_system: "システムに従う",
     theme_light: "ライト",
     theme_dark: "ダーク",
-    theme_claude: "Claude",
-    theme_claude_dark: "Claude ダーク",
+    theme_warm: "ウォーム",
+    theme_warm_dark: "ウォームダーク",
     not_attached: "• 未アタッチ",
 
     settings: "設定",

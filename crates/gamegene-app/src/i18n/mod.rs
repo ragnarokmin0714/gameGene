@@ -38,8 +38,8 @@ pub struct Tr {
     pub theme_system: &'static str,
     pub theme_light: &'static str,
     pub theme_dark: &'static str,
-    pub theme_claude: &'static str,
-    pub theme_claude_dark: &'static str,
+    pub theme_warm: &'static str,
+    pub theme_warm_dark: &'static str,
     pub not_attached: &'static str,
 
     pub settings: &'static str,

@@ -104,15 +104,20 @@ impl ScanMode {
 }
 
 /// Theme selection: an Apple skin (follow OS / forced light / forced dark) or a
-/// warm Claude skin (light / dark).
+/// warm skin (light / dark).
 #[derive(Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 enum ThemeChoice {
     #[default]
     System,
     Light,
     Dark,
-    Claude,
-    ClaudeDark,
+    /// The aliases are the names these two were saved under up to 0.23.0-rc.2.
+    /// Without them an old settings file fails to parse *as a whole*, and the
+    /// language and shortcuts would reset along with the theme.
+    #[serde(alias = "Claude")]
+    Warm,
+    #[serde(alias = "ClaudeDark")]
+    WarmDark,
 }
 
 impl ThemeChoice {
@@ -123,8 +128,8 @@ impl ThemeChoice {
             ThemeChoice::System => (theme::Skin::Apple, sys_dark),
             ThemeChoice::Light => (theme::Skin::Apple, false),
             ThemeChoice::Dark => (theme::Skin::Apple, true),
-            ThemeChoice::Claude => (theme::Skin::Claude, false),
-            ThemeChoice::ClaudeDark => (theme::Skin::Claude, true),
+            ThemeChoice::Warm => (theme::Skin::Warm, false),
+            ThemeChoice::WarmDark => (theme::Skin::Warm, true),
         }
     }
 }
@@ -501,7 +506,7 @@ impl GameGeneApp {
 
     fn build(egui_ctx: &egui::Context, saved: Persisted) -> Self {
         // Install fonts up front: default sans + a CJK fallback so Traditional
-        // Chinese renders. The serif face is swapped in later if the Claude
+        // Chinese renders. The serif face is swapped in later if the warm
         // theme is chosen.
         let cjk_font = fonts::load_cjk();
         fonts::apply(egui_ctx, false, &cjk_font);
@@ -550,8 +555,8 @@ impl eframe::App for GameGeneApp {
             theme::apply(ctx, resolved.0, resolved.1);
             self.applied_theme = Some(resolved);
         }
-        // The Claude skin uses a serif face; swap fonts only on change.
-        let serif = resolved.0 == theme::Skin::Claude;
+        // The warm skin uses a serif face; swap fonts only on change.
+        let serif = resolved.0 == theme::Skin::Warm;
         if self.applied_serif != Some(serif) {
             fonts::apply(ctx, serif, &self.cjk_font);
             self.applied_serif = Some(serif);
@@ -744,6 +749,45 @@ mod tests {
             Some(ScanSession::first_scan(&mem, ValueType::I32, Compare::Unknown).unwrap());
         app.source = Some(Arc::new(mem));
         app
+    }
+
+    /// Settings saved before the warm themes were renamed must still load, with
+    /// everything else in them. Goes through eframe's own (de)serializer.
+    #[test]
+    fn settings_saved_under_the_old_theme_names_still_load() {
+        struct Saved(String);
+        impl eframe::Storage for Saved {
+            fn get_string(&self, _key: &str) -> Option<String> {
+                Some(self.0.clone())
+            }
+            fn set_string(&mut self, _key: &str, value: String) {
+                self.0 = value;
+            }
+            fn flush(&mut self) {}
+        }
+
+        for (theme, new, old) in [
+            (ThemeChoice::Warm, "theme:Warm,", "theme:Claude,"),
+            (
+                ThemeChoice::WarmDark,
+                "theme:WarmDark,",
+                "theme:ClaudeDark,",
+            ),
+        ] {
+            let mut saved = Saved(String::new());
+            let settings = Persisted {
+                theme,
+                lang: Lang::ZhHant,
+                ..Persisted::default()
+            };
+            eframe::set_value(&mut saved, eframe::APP_KEY, &settings);
+            assert!(saved.0.contains(new), "{}", saved.0);
+            saved.0 = saved.0.replace(new, old);
+
+            let loaded: Persisted = eframe::get_value(&saved, eframe::APP_KEY)
+                .expect("an old settings file must not be discarded");
+            assert!(loaded.theme == theme && loaded.lang == Lang::ZhHant);
+        }
     }
 
     /// Shipped in 0.18.0: picking a narrowing mode and watching it snap back to

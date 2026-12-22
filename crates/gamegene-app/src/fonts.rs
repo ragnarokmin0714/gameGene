@@ -1,4 +1,4 @@
-//! Font setup: a bundled serif for the Claude theme, plus a system CJK fallback
+//! Font setup: a bundled serif for the warm theme, plus a system CJK fallback
 //! so Traditional Chinese renders. Both families are (re)installed together
 //! whenever the serif preference changes, since egui replaces the whole font
 //! set on each `set_fonts`.
@@ -6,7 +6,7 @@
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
 
 /// Liberation Serif (SIL OFL 1.1, see `assets/serif.LICENSE.txt`), used as the
-/// proportional face for the Claude theme. Embedded so no asset lookup is
+/// proportional face for the warm theme. Embedded so no asset lookup is
 /// needed at runtime.
 const SERIF: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/serif.ttf"));
 
@@ -30,7 +30,7 @@ pub fn load_cjk() -> Option<Vec<u8>> {
 }
 
 /// Install fonts. When `serif` is true the bundled serif becomes the primary
-/// proportional face (the Claude look); otherwise egui's default sans is kept.
+/// proportional face (the warm look); otherwise egui's default sans is kept.
 /// `cjk` (from [`load_cjk`]) is appended as the last fallback for both families.
 pub fn apply(ctx: &egui::Context, serif: bool, cjk: &Option<Vec<u8>>) {
     let mut fonts = FontDefinitions::default();

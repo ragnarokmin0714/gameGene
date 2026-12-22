@@ -166,8 +166,8 @@ impl GameGeneApp {
                             ThemeChoice::System => tr.theme_system,
                             ThemeChoice::Light => tr.theme_light,
                             ThemeChoice::Dark => tr.theme_dark,
-                            ThemeChoice::Claude => tr.theme_claude,
-                            ThemeChoice::ClaudeDark => tr.theme_claude_dark,
+                            ThemeChoice::Warm => tr.theme_warm,
+                            ThemeChoice::WarmDark => tr.theme_warm_dark,
                         })
                         .show_ui(ui, |ui| {
                             ui.selectable_value(
@@ -181,15 +181,11 @@ impl GameGeneApp {
                                 tr.theme_light,
                             );
                             ui.selectable_value(&mut self.theme, ThemeChoice::Dark, tr.theme_dark);
+                            ui.selectable_value(&mut self.theme, ThemeChoice::Warm, tr.theme_warm);
                             ui.selectable_value(
                                 &mut self.theme,
-                                ThemeChoice::Claude,
-                                tr.theme_claude,
-                            );
-                            ui.selectable_value(
-                                &mut self.theme,
-                                ThemeChoice::ClaudeDark,
-                                tr.theme_claude_dark,
+                                ThemeChoice::WarmDark,
+                                tr.theme_warm_dark,
                             );
                         });
                     if self.source.is_some() {
