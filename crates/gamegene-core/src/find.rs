@@ -10,7 +10,8 @@
 //! and edit the value (an item ID, a count, …) as usual.
 
 use crate::constants::SCAN_CHUNK_SIZE;
-use crate::process::MemorySource;
+use crate::process::{read_spans, MemorySource};
+use crate::scan::ScanControl;
 
 /// One byte of a search pattern. `None` is a wildcard matching any byte.
 pub type Pattern = Vec<Option<u8>>;
@@ -125,8 +126,7 @@ fn matches_at(pattern: &Pattern, window: &[u8]) -> bool {
 }
 
 /// Find up to `max_results` addresses where `pattern` occurs, scanning every
-/// readable region unaligned (step 1). Reads overlap by `pattern.len() - 1` so
-/// a match straddling a chunk boundary is not missed.
+/// readable region unaligned (step 1).
 ///
 /// Rather than test the pattern at every byte, we anchor on the first
 /// *concrete* (non-wildcard) byte and use SIMD [`memchr`] to jump straight to
@@ -134,74 +134,155 @@ fn matches_at(pattern: &Pattern, window: &[u8]) -> bool {
 /// signatures — which almost always start with a concrete byte — this skips the
 /// vast majority of positions.
 pub fn find_pattern(source: &dyn MemorySource, pattern: &Pattern, max_results: usize) -> Vec<u64> {
+    let control = ScanControl::new();
+    control.set_total(readable_bytes(source));
+    find_pattern_with(source, pattern, max_results, &control)
+}
+
+/// How many bytes one search sweeps: the total to give [`ScanControl`] before
+/// running [`find_pattern_with`], once per pattern.
+pub fn readable_bytes(source: &dyn MemorySource) -> u64 {
+    source.regions().iter().map(|r| r.size).sum()
+}
+
+/// [`find_pattern`] with progress and cancellation. A cancelled search returns
+/// what it found so far.
+///
+/// It adds to `control`'s progress but does not set the total, because one
+/// search by the user can be several patterns: the same text as UTF-8 and as
+/// UTF-16 is two sweeps under one progress bar.
+pub fn find_pattern_with(
+    source: &dyn MemorySource,
+    pattern: &Pattern,
+    max_results: usize,
+    control: &ScanControl,
+) -> Vec<u64> {
     let plen = pattern.len();
     let mut hits = Vec::new();
-    if plen == 0 || max_results == 0 {
+    // A chunk must hold the pattern and still move forward past the overlap.
+    if plen == 0 || plen > SCAN_CHUNK_SIZE || max_results == 0 {
         return hits;
     }
     // Index and value of the first concrete byte to anchor the search on.
     let anchor = pattern
         .iter()
-        .position(|p| p.is_some())
-        .map(|i| (i, pattern[i].unwrap()));
+        .enumerate()
+        .find_map(|(i, p)| Some((i, (*p)?)));
     let mut buf = vec![0u8; SCAN_CHUNK_SIZE];
 
     for region in source.regions() {
         let mut offset = 0u64;
         while offset < region.size {
+            if control.is_cancelled() {
+                return hits;
+            }
             let want = ((region.size - offset) as usize).min(SCAN_CHUNK_SIZE);
-            let read_addr = region.base + offset;
-            let got = match source.read(read_addr, &mut buf[..want]) {
-                Ok(n) => n,
-                Err(_) => {
-                    offset += want as u64;
-                    continue;
-                }
-            };
-            if got < plen {
-                offset += want.max(1) as u64;
-                continue;
-            }
-            let window = &buf[..got];
-            let last_start = got - plen;
-            match anchor {
-                // Anchored: hop between occurrences of the anchor byte. A match
-                // starting at `i` has the anchor byte at `i + ai`, so candidate
-                // starts are `pos - ai`.
-                Some((ai, aval)) => {
-                    let mut from = ai; // earliest anchor position for start 0
-                    while let Some(rel) = memchr::memchr(aval, &window[from..]) {
-                        let pos = from + rel;
-                        if pos >= ai {
-                            let start = pos - ai;
-                            if start <= last_start && matches_at(pattern, &window[start..]) {
-                                hits.push(read_addr + start as u64);
-                                if hits.len() >= max_results {
-                                    return hits;
-                                }
-                            }
-                        }
-                        from = pos + 1;
-                    }
-                }
-                // All-wildcard pattern (matches everywhere): emit every start.
-                None => {
-                    for start in 0..=last_start {
-                        hits.push(read_addr + start as u64);
-                        if hits.len() >= max_results {
-                            return hits;
-                        }
-                    }
+            let at = region.base + offset;
+            // Searched one readable part at a time: a match across a gap would
+            // join bytes that are not neighbours.
+            for span in read_spans(source, at, &mut buf[..want]) {
+                let base = at + span.start as u64;
+                matches_in(&buf[span], pattern, anchor, &mut |start| {
+                    hits.push(base + start as u64);
+                    hits.len() < max_results
+                });
+                if hits.len() >= max_results {
+                    return hits;
                 }
             }
-            // Overlap the next window so boundary-spanning matches are caught,
-            // unless this was a short read (a gap follows — skip past it).
-            if got < want {
-                offset += want as u64;
-            } else {
-                offset += (got - (plen - 1)) as u64;
-            }
+            // Overlap the next chunk by one byte less than the pattern, so a
+            // match across the boundary is found, and found once.
+            let last = offset + want as u64 >= region.size;
+            let step = if last { want } else { want - (plen - 1) };
+            control.add_scanned(step as u64);
+            offset += step as u64;
         }
     }
     hits
+}
+
+/// Call `hit` with the offset of every match in `window`, in order, until it
+/// returns `false`.
+fn matches_in(
+    window: &[u8],
+    pattern: &Pattern,
+    anchor: Option<(usize, u8)>,
+    hit: &mut dyn FnMut(usize) -> bool,
+) {
+    let Some(last_start) = window.len().checked_sub(pattern.len()) else {
+        return;
+    };
+    let Some((ai, aval)) = anchor else {
+        // Only wildcards: every position matches.
+        let _ = (0..=last_start).all(hit);
+        return;
+    };
+    // A match starting at `i` has the anchor byte at `i + ai`, so only those
+    // positions are worth looking at.
+    for start in memchr::memchr_iter(aval, &window[ai..=last_start + ai]) {
+        if matches_at(pattern, &window[start..]) && !hit(start) {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::atomic::{AtomicMemory, Stale};
+
+    const HEAP: u64 = 0x10_0000;
+
+    /// A page freed after the regions were listed must cost that page, not the
+    /// whole chunk around it.
+    #[test]
+    fn a_search_reads_around_a_freed_page() {
+        let mem = Stale(AtomicMemory::new(HEAP, 0x8000));
+        mem.0.unmap(0x3000..0x4000);
+        for at in [0x100, 0x2FFD, 0x4000, 0x7FFD] {
+            mem.0.poke(HEAP + at, b"ore");
+        }
+        let hits = find_pattern(&mem, &text_pattern("ore", TextEncoding::Utf8), 16);
+        assert_eq!(hits, [0x100, 0x2FFD, 0x4000, 0x7FFD].map(|at| HEAP + at));
+    }
+
+    /// The chunk boundary is an accident of how memory is read, so a match across
+    /// it counts — once.
+    #[test]
+    fn a_match_across_a_chunk_boundary_is_found_once() {
+        let mem = Stale(AtomicMemory::new(HEAP, SCAN_CHUNK_SIZE + 0x1000));
+        let edge = HEAP + SCAN_CHUNK_SIZE as u64;
+        for at in [edge - 9, edge - 5, edge - 1, edge + 2, edge + 0xFFD] {
+            mem.0.poke(at, b"ore");
+        }
+        let hits = find_pattern(&mem, &text_pattern("ore", TextEncoding::Utf8), 16);
+        assert_eq!(hits, [edge - 9, edge - 5, edge - 1, edge + 2, edge + 0xFFD]);
+    }
+
+    #[test]
+    fn progress_ends_at_the_total_and_a_cancelled_search_stops() {
+        let mem = Stale(AtomicMemory::new(HEAP, SCAN_CHUNK_SIZE + 0x1000));
+        let ore = text_pattern("ore", TextEncoding::Utf8);
+        let control = ScanControl::new();
+        control.set_total(readable_bytes(&mem));
+        find_pattern_with(&mem, &ore, 16, &control);
+        let (done, total) = control.progress();
+        assert_eq!(done, total);
+
+        mem.0.poke(HEAP, b"ore");
+        control.request_cancel();
+        assert!(find_pattern_with(&mem, &ore, 16, &control).is_empty());
+    }
+
+    /// Bytes on the two sides of a gap are not neighbours, so together they are
+    /// not a match.
+    #[test]
+    fn a_match_never_spans_a_gap() {
+        let mem = Stale(AtomicMemory::new(HEAP, 0x8000));
+        mem.0.unmap(0x3000..0x4000);
+        mem.0.poke(HEAP + 0x2FFE, b"or");
+        mem.0.poke(HEAP + 0x4000, b"e");
+        let hits = find_pattern(&mem, &text_pattern("ore", TextEncoding::Utf8), 16);
+        assert!(hits.is_empty(), "{hits:X?}");
+    }
 }

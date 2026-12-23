@@ -12,7 +12,7 @@
 //! chain is validated by actually resolving it, so results are never bogus.
 
 use crate::constants::{MAX_POINTER_RECORDS, POINTER_SIZE, SCAN_CHUNK_SIZE};
-use crate::process::{MemorySource, ModuleInfo};
+use crate::process::{read_spans, MemorySource, ModuleInfo};
 use crate::scan::ScanControl;
 use crate::table::Locator;
 use std::collections::HashSet;
@@ -214,42 +214,57 @@ fn collect_pointers(source: &dyn MemorySource, control: &ScanControl) -> (Vec<(u
             }
             let want = ((region.size - offset) as usize).min(SCAN_CHUNK_SIZE);
             let read_addr = region.base + offset;
-            let got = match source.read(read_addr, &mut buf[..want]) {
-                Ok(n) => n,
-                Err(_) => {
-                    offset += want as u64;
-                    control.add_scanned(want as u64);
-                    continue;
-                }
-            };
-            if got < POINTER_SIZE {
-                if got == 0 {
-                    offset += want as u64;
-                    control.add_scanned(want as u64);
-                    continue;
-                }
-                break;
-            }
-            let mut i = 0;
-            while i + POINTER_SIZE <= got {
-                let value = u64::from_le_bytes(
-                    buf[i..i + POINTER_SIZE]
-                        .try_into()
-                        .expect("POINTER_SIZE bytes"),
-                );
-                if is_mapped(value) {
-                    records.push((value, read_addr + i as u64));
-                    if records.len() >= MAX_POINTER_RECORDS {
-                        records.sort_by_key(|(v, _)| *v);
-                        return (records, true);
+            for span in read_spans(source, read_addr, &mut buf[..want]) {
+                let base = read_addr + span.start as u64;
+                // Pointers are stored aligned; a span starts where the readable
+                // bytes do.
+                let skip = (base.next_multiple_of(POINTER_SIZE as u64) - base) as usize;
+                let part = buf[span].get(skip..).unwrap_or_default();
+                for (i, raw) in part.as_chunks::<POINTER_SIZE>().0.iter().enumerate() {
+                    let value = u64::from_le_bytes(*raw);
+                    if is_mapped(value) {
+                        records.push((value, base + (skip + i * POINTER_SIZE) as u64));
+                        if records.len() >= MAX_POINTER_RECORDS {
+                            records.sort_by_key(|(v, _)| *v);
+                            return (records, true);
+                        }
                     }
                 }
-                i += POINTER_SIZE;
             }
-            offset += got as u64;
-            control.add_scanned(got as u64);
+            offset += want as u64;
+            control.add_scanned(want as u64);
         }
     }
     records.sort_by_key(|(v, _)| *v);
     (records, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::process::atomic::{AtomicMemory, Stale};
+
+    /// The only pointer to the target shares a chunk with a page that was freed
+    /// after the regions were listed. Skipping the chunk loses the path.
+    #[test]
+    fn a_pointer_scan_reads_around_a_freed_page() {
+        const BASE: u64 = 0x10_0000;
+        let mem = Stale(AtomicMemory::new(BASE, 0x8000));
+        mem.0.unmap(0x3000..0x4000);
+        let target = BASE + 0x6010;
+        mem.0.poke(BASE + 0x5000, &(target - 0x10).to_le_bytes());
+
+        let paths = pointer_scan(&mem, target, PointerScanOptions::default());
+        assert!(
+            paths.iter().any(|p| p.resolve(&mem) == Some(target)
+                && matches!(
+                    p,
+                    Locator::Pointer {
+                        base_offset: 0x5000,
+                        ..
+                    }
+                )),
+            "{paths:?}"
+        );
+    }
 }

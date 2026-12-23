@@ -189,6 +189,43 @@ pub(crate) mod atomic {
         }
     }
 
+    /// [`AtomicMemory`] whose region list is out of date: one gap-free region
+    /// over all of it, as a scan sees when a page is freed after the regions
+    /// were listed. The region is also the one module, so a pointer scan has an
+    /// anchor in it.
+    pub(crate) struct Stale(pub(crate) AtomicMemory);
+
+    impl MemorySource for Stale {
+        fn regions(&self) -> Vec<MemoryRegion> {
+            vec![MemoryRegion {
+                base: self.0.base,
+                size: self.0.data.read().unwrap().len() as u64,
+                writable: true,
+            }]
+        }
+
+        fn read(&self, addr: u64, buf: &mut [u8]) -> Result<usize, MemError> {
+            self.0.read(addr, buf)
+        }
+
+        fn write(&self, addr: u64, data: &[u8]) -> Result<(), MemError> {
+            self.0.write(addr, data)
+        }
+
+        fn module_base(&self, name: &str) -> Option<u64> {
+            (name == "game.exe").then_some(self.0.base)
+        }
+
+        fn modules(&self) -> Vec<ModuleInfo> {
+            vec![ModuleInfo {
+                name: "game.exe".into(),
+                path: "/game.exe".into(),
+                base: self.0.base,
+                size: self.0.data.read().unwrap().len() as u64,
+            }]
+        }
+    }
+
     impl MemorySource for AtomicMemory {
         fn regions(&self) -> Vec<MemoryRegion> {
             let size = self.data.read().unwrap().len() as u64;

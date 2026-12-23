@@ -902,7 +902,7 @@ fn rescan_snapshot(
 mod tests {
     use super::*;
     use crate::mock::MockMemory;
-    use crate::process::atomic::AtomicMemory;
+    use crate::process::atomic::{AtomicMemory, Stale};
 
     const HEAP: u64 = 0x10_0000;
 
@@ -1027,27 +1027,6 @@ mod tests {
     /// must not take the rest of its chunk with it.
     #[test]
     fn a_first_scan_survives_a_page_freed_after_the_regions_were_listed() {
-        /// Reports one gap-free region over memory that has a gap.
-        struct Stale(AtomicMemory);
-        impl MemorySource for Stale {
-            fn regions(&self) -> Vec<crate::process::MemoryRegion> {
-                vec![crate::process::MemoryRegion {
-                    base: HEAP,
-                    size: 0x8000,
-                    writable: true,
-                }]
-            }
-            fn read(&self, addr: u64, buf: &mut [u8]) -> Result<usize, crate::error::MemError> {
-                self.0.read(addr, buf)
-            }
-            fn write(&self, addr: u64, data: &[u8]) -> Result<(), crate::error::MemError> {
-                self.0.write(addr, data)
-            }
-            fn module_base(&self, _name: &str) -> Option<u64> {
-                None
-            }
-        }
-
         let mem = Stale(AtomicMemory::new(HEAP, 0x8000));
         mem.0.unmap(0x3000..0x4000);
         mem.0.poke(HEAP + 0x100, &7391i32.to_le_bytes());
