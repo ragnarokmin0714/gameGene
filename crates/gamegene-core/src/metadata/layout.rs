@@ -45,6 +45,12 @@ use crate::error::LayoutError;
 use crate::metadata::set::{AssemblySet, TypeId, Unresolved};
 use crate::metadata::sig::{SigType, POINTER};
 use crate::metadata::{LayoutKind, TypeLink};
+use std::collections::{HashMap, HashSet};
+
+/// How many base classes and nested structs may sit under one type. Real ones
+/// stay under twenty; the limit is what keeps a crafted file, where each type
+/// leads to one more, from overflowing the stack.
+const MAX_DEPTH: usize = 64;
 
 /// The header on every class instance: vtable pointer + sync block. A value
 /// type has none.
@@ -136,6 +142,7 @@ pub fn of_with(
         set,
         options,
         stack: Vec::new(),
+        sizes: HashMap::new(),
     }
     .layout(ty)
 }
@@ -169,6 +176,9 @@ struct Ctx<'a> {
     set: &'a AssemblySet,
     options: LayoutOptions,
     stack: Vec<TypeId>,
+    /// Size and alignment of every struct already laid out. Structs that each
+    /// hold two of the next one double the work per level without it.
+    sizes: HashMap<TypeId, (u64, u64)>,
 }
 
 impl Ctx<'_> {
@@ -184,6 +194,9 @@ impl Ctx<'_> {
         }
         if self.stack.contains(&id) {
             return Err(LayoutError::Cycle(name));
+        }
+        if self.stack.len() == MAX_DEPTH {
+            return Err(LayoutError::TooDeep(name, MAX_DEPTH));
         }
         self.stack.push(id);
         let result = self.layout_inner(id, &name);
@@ -282,7 +295,10 @@ impl Ctx<'_> {
                     let ty =
                         f.ty.clone()
                             .ok_or_else(|| LayoutError::Undecodable(f.name.clone()))?;
-                    if grouped && self.traces_references(id.assembly, &ty, 0) != (pass == 0) {
+                    if grouped
+                        && self.traces_references(id.assembly, &ty, &mut HashSet::new(), 0)
+                            != (pass == 0)
+                    {
                         continue;
                     }
                     let (size, natural) = self.size_of(id.assembly, &ty, &f.name)?;
@@ -350,7 +366,11 @@ impl Ctx<'_> {
                     .set
                     .resolve(from, link)
                     .map_err(|u| unresolved(u, Some(field)))?;
+                if let Some(&known) = self.sizes.get(&inner) {
+                    return Ok(known);
+                }
                 let l = self.layout(inner)?;
+                self.sizes.insert(inner, (l.size, l.align));
                 Ok((l.size, l.align))
             }
             _ => Err(LayoutError::Generic(format!("type of field `{field}`"))),
@@ -363,7 +383,13 @@ impl Ctx<'_> {
     /// Only consulted for [`LayoutOptions::reference_first`]; a type it cannot
     /// resolve is reported as reference-free, since the placement pass that
     /// follows raises the real error.
-    fn traces_references(&self, from: usize, ty: &SigType, depth: u32) -> bool {
+    fn traces_references(
+        &self,
+        from: usize,
+        ty: &SigType,
+        seen: &mut HashSet<TypeId>,
+        depth: u32,
+    ) -> bool {
         if ty.is_gc_reference() {
             return true;
         }
@@ -378,13 +404,17 @@ impl Ctx<'_> {
                 let Some(t) = self.set.get(inner) else {
                     return false;
                 };
-                // A struct that contained itself would loop; the depth cap and
-                // the cycle check in `layout` both stop that.
+                // Once is enough for each struct: the first visit either found a
+                // reference and ended the search, or there is none in it. That
+                // also stops a struct that contains itself.
+                if !seen.insert(inner) {
+                    return false;
+                }
                 t.fields
                     .iter()
                     .filter(|f| f.is_instance())
                     .filter_map(|f| f.ty.as_ref())
-                    .any(|f| self.traces_references(inner.assembly, f, depth + 1))
+                    .any(|f| self.traces_references(inner.assembly, f, seen, depth + 1))
             }
             _ => false,
         }
@@ -773,6 +803,50 @@ mod tests {
             vec![field("me", SigType::ValueType(TypeLink::Def(0)))],
         )]);
         assert_eq!(of(&a, id(0)), Err(LayoutError::Cycle("Loop".into())));
+    }
+
+    #[test]
+    fn an_endless_base_chain_is_refused_instead_of_overflowing_the_stack() {
+        // Each class extends the next; no cycle, just far too many.
+        let types = (0..100_000)
+            .map(|i| class(&format!("C{i}"), Some(TypeLink::Def(i + 1)), vec![]))
+            .chain([class("Last", None, vec![])])
+            .collect();
+        assert!(matches!(
+            of(&asm(types), id(0)),
+            Err(LayoutError::TooDeep(_, MAX_DEPTH))
+        ));
+    }
+
+    #[test]
+    fn structs_that_double_at_every_level_are_laid_out_once_each() {
+        // 2^40 visits if every field walks its struct again.
+        let pair = |i: usize| {
+            let next = || SigType::ValueType(TypeLink::Def(i + 1));
+            value_type(
+                &format!("S{i}"),
+                vec![field("a", next()), field("b", next())],
+            )
+        };
+        let types = (0..40)
+            .map(pair)
+            .chain([value_type("Leaf", vec![field("v", SigType::U1)])])
+            .collect();
+        let set = asm(types);
+        assert_eq!(of(&set, id(0)).unwrap().size, 1 << 40);
+
+        // The reference-first order asks a second question of every struct.
+        let holder = class(
+            "Holder",
+            None,
+            vec![field("s", SigType::ValueType(TypeLink::Def(1)))],
+        );
+        let types = [holder].into_iter().chain((1..30).map(pair));
+        let set = asm(types.chain([value_type("Leaf", vec![])]).collect());
+        let options = LayoutOptions {
+            reference_first: true,
+        };
+        assert!(of_with(&set, id(0), options).is_ok());
     }
 
     #[test]

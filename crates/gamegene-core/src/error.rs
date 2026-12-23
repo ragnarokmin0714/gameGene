@@ -105,6 +105,9 @@ pub enum MetaError {
     #[error("signature uses element type {0:#04x}, which this reader does not decode")]
     BadSignature(u8),
 
+    #[error("signature nests more than {0} types inside each other")]
+    NestedTooDeep(usize),
+
     #[error("blob is not a field signature (calling convention {0:#04x})")]
     NotFieldSig(u8),
 }
@@ -146,6 +149,9 @@ pub enum LayoutError {
 
     #[error("`{0}` contains itself, directly or through another value type")]
     Cycle(String),
+
+    #[error("`{0}` sits under more than {1} base classes and nested structs")]
+    TooDeep(String, usize),
 
     #[error("`{0}` is an interface and has no instance layout")]
     Interface(String),

@@ -177,6 +177,7 @@ fn reason(e: &LayoutError) -> String {
         LayoutError::Undecodable(_) => "signature not decoded".into(),
         LayoutError::MissingOffset(..) => "explicit layout without an offset".into(),
         LayoutError::Cycle(_) => "cycle".into(),
+        LayoutError::TooDeep(..) => "nested too deep".into(),
         LayoutError::Interface(_) => "interface".into(),
         LayoutError::NoSuchType(_) => "no such type".into(),
     }

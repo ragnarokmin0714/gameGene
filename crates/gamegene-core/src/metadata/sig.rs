@@ -24,6 +24,11 @@ use crate::metadata::TypeLink;
 /// Pointer width, as a size in the layout arithmetic. GameGene is 64-bit only.
 pub const POINTER: u64 = POINTER_SIZE as u64;
 
+/// How many types one signature may nest. Compiled code stays in single
+/// digits; without a limit, a file that nests a hundred thousand arrays in one
+/// blob overflows the stack, which no caller can catch.
+const MAX_DEPTH: usize = 64;
+
 /// A field's type, as far as metadata describes it.
 ///
 /// Element types that cannot appear in a field signature (`ELEMENT_TYPE_BYREF`,
@@ -163,6 +168,7 @@ pub fn field_type(blob: &[u8], type_refs: &[String]) -> Result<SigType, MetaErro
     let mut p = Parser {
         blob,
         at,
+        depth: 0,
         type_refs,
     };
     p.skip_custom_mods()?;
@@ -172,6 +178,8 @@ pub fn field_type(blob: &[u8], type_refs: &[String]) -> Result<SigType, MetaErro
 struct Parser<'a> {
     blob: &'a [u8],
     at: usize,
+    /// How many [`ty`](Self::ty) calls are on the stack.
+    depth: usize,
     type_refs: &'a [String],
 }
 
@@ -227,6 +235,16 @@ impl Parser<'_> {
     }
 
     fn ty(&mut self) -> Result<SigType, MetaError> {
+        if self.depth == MAX_DEPTH {
+            return Err(MetaError::NestedTooDeep(MAX_DEPTH));
+        }
+        self.depth += 1;
+        let ty = self.ty_inner();
+        self.depth -= 1;
+        ty
+    }
+
+    fn ty_inner(&mut self) -> Result<SigType, MetaError> {
         let e = self.byte()?;
         Ok(match e {
             elem::VOID => SigType::Void,
@@ -283,7 +301,10 @@ impl Parser<'_> {
                 let kind = self.byte()?;
                 let base = self.type_link()?;
                 let count = self.compressed()?;
-                let mut args = Vec::with_capacity(count as usize);
+                // Every argument is at least one byte, so the file's own count
+                // is only believed up to what is left to read.
+                let left = self.blob.len().saturating_sub(self.at);
+                let mut args = Vec::with_capacity((count as usize).min(left));
                 for _ in 0..count {
                     self.skip_custom_mods()?;
                     args.push(self.ty()?);
@@ -473,6 +494,38 @@ mod tests {
             let _ = field_type(&full[..cut.min(full.len())], &refs());
         }
         assert!(field_type(&[0x06, 0x12], &refs()).is_err());
+    }
+
+    #[test]
+    fn a_signature_nested_too_deep_is_refused_instead_of_overflowing_the_stack() {
+        // `T[][][]…`, one byte a level: a damaged or hostile file can hold
+        // hundreds of thousands, and each used to cost a stack frame.
+        for wrapper in [elem::SZARRAY, elem::PTR, elem::ARRAY] {
+            let mut blob = vec![0x06];
+            blob.extend(std::iter::repeat_n(wrapper, 1_000_000));
+            blob.push(elem::I4);
+            assert_eq!(
+                field_type(&blob, &refs()),
+                Err(MetaError::NestedTooDeep(MAX_DEPTH))
+            );
+        }
+
+        // What real code nests stays well inside the limit.
+        let mut blob = vec![0x06];
+        blob.extend(std::iter::repeat_n(elem::SZARRAY, 20));
+        blob.push(elem::I4);
+        assert!(field_type(&blob, &refs()).is_ok());
+    }
+
+    #[test]
+    fn a_generic_argument_count_is_not_trusted_for_an_allocation() {
+        // GENERICINST CLASS <TypeRef 1>, then a count of 2^29 - 1 with nothing
+        // behind it: reserving that many arguments would ask for gigabytes.
+        let blob = [0x06, 0x15, 0x12, 0x05, 0xDF, 0xFF, 0xFF, 0xFF];
+        assert!(matches!(
+            field_type(&blob, &refs()),
+            Err(MetaError::Truncated { .. })
+        ));
     }
 
     #[test]
