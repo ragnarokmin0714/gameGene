@@ -520,8 +520,10 @@ impl GameGeneApp {
 
                 ui.horizontal_wrapped(|ui| {
                     bar_label(ui, tr.types_search);
-                    ui.add(control_edit(&mut panel.query, 200.0).hint_text(tr.prefs_search_hint));
-                    bar_label(ui, &format!("{} {}", panel.listed.len(), tr.matches));
+                    hinted(ui, &mut panel.query, tr.prefs_search_hint, |t| {
+                        control_edit(t, 200.0)
+                    });
+                    bar_label(ui, format!("{} {}", panel.listed.len(), tr.matches));
                 });
                 act = changes_bar(ui, panel, tr).or(act.take());
                 ui.separator();

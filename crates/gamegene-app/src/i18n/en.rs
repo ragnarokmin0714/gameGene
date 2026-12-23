@@ -1,6 +1,6 @@
 //! English UI strings.
 
-use super::Tr;
+use super::{Msg, Tr};
 
 pub(super) static EN: Tr = Tr {
     tagline: "Single-player memory editor",
@@ -228,7 +228,7 @@ pub(super) static EN: Tr = Tr {
     prefs_new_value: "New value",
     prefs_write: "Write",
     prefs_not_number: "This was a number and will not be one any more. The game may reset it.",
-    prefs_written: "Written. Check in the game: it may show only after the screen changes or the game restarts.",
+    prefs_written: "Written. The game may show it only after you change screens or buy something. Then save in the game, or the edit is lost when it restarts.",
     prefs_undone: "The original value is back.",
     prefs_reverted: "The game wrote over it. It is now:",
     prefs_tip: "Loading a save in the game may overwrite these values, so load first and edit after.",
@@ -258,4 +258,66 @@ pub(super) static EN: Tr = Tr {
     m_unchanged: "Unchanged",
     m_increased: "Increased",
     m_decreased: "Decreased",
+
+    msg: Msg {
+        ready: |os| format!("Ready — {os}"),
+        attach_first: "Attach to a game first.",
+        attach_failed: |why| format!("Could not attach: {why} — try running as Administrator"),
+        detached: "Detached",
+
+        scan_reset: "Scan reset",
+        scan_cancelled: "Scan cancelled",
+        need_first_scan: "Run a first scan before narrowing.",
+        not_a_value: |text, ty| format!("“{text}” is not a valid {ty}"),
+        settle_left: |passes| format!("Dropping moving values… {passes} passes left"),
+        first_none: "First scan: no matches — reset",
+        first_found: |n| format!("First scan — matches: {n}"),
+        first_stopped: |n| format!("Stopped at {n} matches — the value is too common, use a rarer one"),
+        next_none: "Next scan: no matches left — reset",
+        next_found: |n| format!("Next scan — matches left: {n}"),
+        results_near: |lo, hi| format!("Results filtered to {lo:#X}…{hi:#X}"),
+        group_two: "Enter at least two values, separated by spaces.",
+        group_too_common: "A value was too common to search fully; use rarer values.",
+        find_found: |n| format!("Search — matches: {n}"),
+        find_bad_bytes: "Type bytes as hex pairs, with ?? where any byte will do: 4A ?? 3C 90",
+
+        added: |addr| format!("Added {addr:#x} to the table"),
+        cleared: |n| format!("Table cleared — entries removed: {n}"),
+        applied: |label| format!("Applied {label}"),
+        no_address: "The address of this entry cannot be worked out right now.",
+        saved: |path| format!("Saved {path}"),
+        save_failed: |why| format!("Could not save: {why}"),
+        loaded: |path| format!("Loaded {path}"),
+        load_failed: |why| format!("Could not load: {why}"),
+        not_a_table: "this file is not a GameGene table",
+        newer_table: "a newer GameGene made this table",
+
+        ptr_scanning: |addr| format!("Searching for pointer paths to {addr:#x}…"),
+        ptr_none: "No pointer path found. Try again, or keep the raw address.",
+        ptr_cancelled: "Pointer search cancelled",
+        ptr_found: |n| format!("Pointer paths found: {n}. Restart the game to narrow them."),
+        ptr_partial: |n| format!("Pointer paths found before the cancel: {n}"),
+        ptr_limit: "There were too many pointers to keep, so some paths may be missing.",
+        ptr_need_address: "Enter the value's current address in hex.",
+        ptr_none_left: |before, addr| format!("None of the {before} paths still reaches {addr:#x}"),
+        ptr_left: |left, before, addr| format!("{left} of {before} paths still reach {addr:#x}"),
+        pinned: |label| format!("Pinned {label}: it still works after a restart"),
+
+        write_failed: |why| format!("Could not write: {why}"),
+        wrote: |value, addr| format!("Wrote {value} to {addr:#x}"),
+        byte_restored: |addr, byte| format!("Restored {addr:#014X} = {byte:02X}"),
+
+        arr_need_address: "Enter the address of the array in hex.",
+        arr_found: |bytes, fields| format!("Records of {bytes} bytes, fields in each: {fields}"),
+        arr_not_found: "The record size could not be detected. Type it in and press Apply.",
+        arr_bad_stride: "The stride must be a whole number, 4 or more.",
+        fill_no_array: "Detect an array first.",
+        fill_whole_only: "Only whole-number fields can count up.",
+        fill_bad_number: "Start and step must be whole numbers.",
+        fill_ready: |n| format!("Values to write: {n}. Check them, then press Apply."),
+        fill_no_preview: "Preview the fill first.",
+        fill_done: |n| format!("Values written: {n}. Undo puts the old ones back."),
+        fill_undone: |n| format!("Values put back: {n}"),
+        nothing_to_undo: "Nothing to undo.",
+    },
 };

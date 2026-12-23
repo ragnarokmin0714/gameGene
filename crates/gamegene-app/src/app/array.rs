@@ -13,7 +13,7 @@ impl GameGeneApp {
                 true
             }
             Err(_) => {
-                self.status = "Enter a hex address for the array base.".into();
+                self.status = self.tr().msg.arr_need_address.into();
                 false
             }
         }
@@ -25,7 +25,7 @@ impl GameGeneApp {
             return;
         }
         let Some(src) = self.source.as_deref() else {
-            self.status = "Attach to a process first.".into();
+            self.status = self.tr().msg.attach_first.into();
             return;
         };
         match dissect(src, self.dissect.base, StrideOptions::default()) {
@@ -33,14 +33,11 @@ impl GameGeneApp {
                 self.dissect.stride = d.stride;
                 self.dissect.stride_input = d.stride.to_string();
                 self.dissect.fields = d.fields;
-                self.status = format!(
-                    "Detected a {}-byte record with {} fields",
-                    self.dissect.stride,
-                    self.dissect.fields.len()
-                );
+                self.status =
+                    (self.tr().msg.arr_found)(self.dissect.stride, self.dissect.fields.len());
             }
             None => {
-                self.status = "Couldn't detect a stride — enter one and press Apply.".into();
+                self.status = self.tr().msg.arr_not_found.into();
             }
         }
     }
@@ -50,16 +47,13 @@ impl GameGeneApp {
         if !self.struct_parse_base() {
             return;
         }
-        let Ok(stride) = self.dissect.stride_input.trim().parse::<usize>() else {
-            self.status = "Stride must be a whole number of bytes.".into();
+        let typed = self.dissect.stride_input.trim().parse::<usize>();
+        let Some(stride) = typed.ok().filter(|s| *s >= 4) else {
+            self.status = self.tr().msg.arr_bad_stride.into();
             return;
         };
-        if stride < 4 {
-            self.status = "Stride must be at least 4 bytes.".into();
-            return;
-        }
         let Some(src) = self.source.as_deref() else {
-            self.status = "Attach to a process first.".into();
+            self.status = self.tr().msg.attach_first.into();
             return;
         };
         let opts = StrideOptions::default();
@@ -69,16 +63,14 @@ impl GameGeneApp {
         let records = (buf.len() / stride).max(1);
         self.dissect.stride = stride;
         self.dissect.fields = infer_fields(&buf, stride, records);
-        self.status = format!(
-            "Using a {stride}-byte record with {} fields",
-            self.dissect.fields.len()
-        );
+        self.status = (self.tr().msg.arr_found)(stride, self.dissect.fields.len());
     }
 
     /// Build the list of writes for the current fill settings, for preview.
     fn fill_preview(&mut self) {
+        let tr = self.tr();
         if self.dissect.fields.is_empty() || self.dissect.stride < 4 {
-            self.status = "Detect an array first.".into();
+            self.status = tr.msg.fill_no_array.into();
             return;
         }
         let idx = self.dissect.fill_field.min(self.dissect.fields.len() - 1);
@@ -91,15 +83,15 @@ impl GameGeneApp {
 
         let plan = if self.dissect.fill_increment {
             if matches!(field.ty, ValueType::F32 | ValueType::F64) {
-                self.status = "Increment is for integer fields only.".into();
+                self.status = tr.msg.fill_whole_only.into();
                 return;
             }
             let Ok(start) = self.dissect.fill_value.trim().parse::<i64>() else {
-                self.status = "Start must be a whole number.".into();
+                self.status = tr.msg.fill_bad_number.into();
                 return;
             };
             let Ok(step) = self.dissect.fill_step.trim().parse::<i64>() else {
-                self.status = "Step must be a whole number.".into();
+                self.status = tr.msg.fill_bad_number.into();
                 return;
             };
             plan_increment(
@@ -112,10 +104,10 @@ impl GameGeneApp {
                 count,
             )
         } else {
-            let value = match ScanValue::parse(field.ty, self.dissect.fill_value.trim()) {
+            let value = match parse_value(tr, field.ty, self.dissect.fill_value.trim()) {
                 Ok(v) => v,
-                Err(e) => {
-                    self.status = e.to_string();
+                Err(why) => {
+                    self.status = why;
                     return;
                 }
             };
@@ -128,7 +120,7 @@ impl GameGeneApp {
             )
         };
 
-        self.status = format!("Preview: {} write(s). Review, then Apply.", plan.len());
+        self.status = (tr.msg.fill_ready)(plan.len());
         self.dissect.fill_plan = plan;
     }
 
@@ -136,11 +128,11 @@ impl GameGeneApp {
     fn fill_apply(&mut self) {
         let plan = std::mem::take(&mut self.dissect.fill_plan);
         if plan.is_empty() {
-            self.status = "Preview a fill first.".into();
+            self.status = self.tr().msg.fill_no_preview.into();
             return;
         }
         let Some(src) = self.source.as_deref() else {
-            self.status = "Attach to a process first.".into();
+            self.status = self.tr().msg.attach_first.into();
             self.dissect.fill_plan = plan;
             return;
         };
@@ -156,18 +148,18 @@ impl GameGeneApp {
             }
         }
         self.dissect.fill_backup = backup;
-        self.status = format!("Wrote {written} value(s) — Undo available");
+        self.status = (self.tr().msg.fill_done)(written);
     }
 
     /// Restore the bytes backed up by the last [`fill_apply`].
     fn fill_undo(&mut self) {
         let backup = std::mem::take(&mut self.dissect.fill_backup);
         if backup.is_empty() {
-            self.status = "Nothing to undo.".into();
+            self.status = self.tr().msg.nothing_to_undo.into();
             return;
         }
         let Some(src) = self.source.as_deref() else {
-            self.status = "Attach to a process first.".into();
+            self.status = self.tr().msg.attach_first.into();
             self.dissect.fill_backup = backup;
             return;
         };
@@ -177,7 +169,7 @@ impl GameGeneApp {
                 reverted += 1;
             }
         }
-        self.status = format!("Reverted {reverted} value(s)");
+        self.status = (self.tr().msg.fill_undone)(reverted);
     }
 
     pub(super) fn struct_window(&mut self, ctx: &egui::Context) {
@@ -211,10 +203,9 @@ impl GameGeneApp {
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
                     bar_label(ui, "0x");
-                    ui.add(
-                        control_edit(&mut self.dissect.base_input, 120.0)
-                            .hint_text(tr.mem_addr_hint),
-                    );
+                    hinted(ui, &mut self.dissect.base_input, tr.mem_addr_hint, |t| {
+                        control_edit(t, 120.0)
+                    });
                     if ui.button(tr.arr_detect).clicked() {
                         detect = true;
                     }

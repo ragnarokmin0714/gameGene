@@ -24,6 +24,8 @@ breaking changes).
     over it" no longer look the same. *Changed only* lists what differs since
     the last read: spend some gold, press *Read again* beside it, and there it
     is.
+  - **It says to save afterwards.** An edit changes what the running game reads
+    next; unless the game then saves, its old number is back after a restart.
   - **Names that are not ASCII are readable.** Unity stores them garbled in the
     registry. Each carries a hash of the real name, and games often keep a list
     of their own names as text, so whatever fits a hash is put back. A name the
@@ -153,6 +155,19 @@ breaking changes).
   tooltip says that attaching does not touch the game's save.
 - **The two "Claude" themes are now called "Warm" and "Warm Dark".** Colours and
   typeface are unchanged, and a theme you had already picked stays picked.
+- **The status bar speaks your language.** Its messages, about seventy of them,
+  were English whatever the language was set to. What the system itself says
+  about an error is passed on as it is.
+- **The byte/text search runs in the background**, with a progress bar and a
+  cancel button like the other scans. It used to freeze the window until it had
+  read the whole game, twice for text.
+- **The window can no longer be made smaller than 960 × 520**, half of a 1920
+  screen. The scan panel gets what the two side panels leave, and at the old
+  780 × 520 that was too little for a row of results.
+- The *Types* window says `0` when no assembly is missing, instead of nothing.
+- GameGene does less while idle on Windows: the name of the program in front is
+  looked up when that changes rather than for each frame, and the module list a
+  pinned entry needs once a second.
 - `gamegene-platform` gains a `watchpoints` feature; `gamegene-app` forwards it
   as its own `watchpoints` feature. Neither is on by default.
 - `ModuleInfo` carries the module's full `path`. On Windows it comes from the
@@ -163,6 +178,16 @@ breaking changes).
   headers were drawn white on white. Selected tabs and rows, blue on blue in
   the dark theme, are readable now too. A test checks the contrast of every
   theme.
+- **Buttons of the scan panel were cut off**: *Search* at the size the window
+  opens with, *Reset* and others in a smaller one or in Japanese. The rows wrap
+  now, and a test looks for every button in all three languages.
+- **Empty boxes no longer look filled in.** On the dark and warm themes the hint
+  was as bright as typed text. It is grey in every box now, on the line where
+  you type.
+- **Closing *Settings* while it waits for a shortcut key stops the waiting.** The
+  shortcuts were dead until then, and the next key typed anywhere became one.
+- **The byte/text search and the pointer scan read around gaps too.** One page
+  the game had freed made them skip the 4 MB around it, with whatever was there.
 - **The top bar no longer draws over itself** in a narrow window or with a long
   game name: the tagline and the timer give way to the buttons.
 - ***Find what accesses this* could not find anything, and stopping it could
@@ -229,6 +254,17 @@ breaking changes).
   could not survive. Row counts are now checked against the bytes actually
   present, and a file that claims more is refused as truncated. Found by a new
   test that flips every byte of a fixture assembly in turn.
+- **A crafted assembly could still do it, three ways**: a field type nested a
+  hundred thousand deep or an endless chain of base classes overflowed the
+  stack, one number in a generic type asked for 30 GB of memory, and structs
+  that double at every level never finished. Nesting is limited to 64 now, far
+  above what compilers produce, and each struct is laid out once.
+
+### Security
+- Updated `serde_json`, `url` and `webbrowser` past their published advisories,
+  and `clipboard-win`, `pin-project-lite` and others off withdrawn versions. For
+  the Windows build one notice is left: `ttf-parser`, which draws the text, is no
+  longer maintained. No hole in it is known, and egui has no replacement yet.
 
 ## [0.22.0] - 2026-08-13
 

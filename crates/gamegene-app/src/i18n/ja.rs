@@ -1,6 +1,6 @@
 //! Japanese UI strings.
 
-use super::Tr;
+use super::{Msg, Tr};
 
 pub(super) static JA: Tr = Tr {
     tagline: "シングルプレイ用メモリエディタ",
@@ -228,7 +228,7 @@ pub(super) static JA: Tr = Tr {
     prefs_new_value: "新しい値",
     prefs_write: "書き込む",
     prefs_not_number: "数値だったものが数値でなくなります。ゲームがリセットする可能性があります。",
-    prefs_written: "書き込みました。ゲームで確認してください。画面の切り替えや再起動の後に反映されることがあります。",
+    prefs_written: "書き込みました。画面を切り替えたり買い物をしたりすると反映されます。その後ゲーム内でセーブしてください。セーブしないと、再起動で元の値に戻ります。",
     prefs_undone: "元の値に戻しました。",
     prefs_reverted: "ゲームが上書きしました。現在の値：",
     prefs_tip: "ゲーム内でロードすると、これらの値が上書きされることがあります。先にロードしてから編集してください。",
@@ -257,4 +257,66 @@ pub(super) static JA: Tr = Tr {
     m_unchanged: "変化なし",
     m_increased: "増加した",
     m_decreased: "減少した",
+
+    msg: Msg {
+        ready: |os| format!("準備完了 — {os}"),
+        attach_first: "先にゲームにアタッチしてください。",
+        attach_failed: |why| format!("アタッチできません：{why}。管理者として実行してみてください"),
+        detached: "切断しました",
+
+        scan_reset: "スキャンをリセットしました",
+        scan_cancelled: "スキャンをキャンセルしました",
+        need_first_scan: "先に初回スキャンを実行してから絞り込んでください。",
+        not_a_value: |text, ty| format!("「{text}」は {ty} の値ではありません"),
+        settle_left: |passes| format!("変動する値を除外中… 残り {passes} 回"),
+        first_none: "初回スキャン：一致なし。リセットしました",
+        first_found: |n| format!("初回スキャン：{n} 件一致"),
+        first_stopped: |n| format!("{n} 件で停止しました。よくある値なので、もっと珍しい値を使ってください"),
+        next_none: "再スキャン：一致がなくなりました。リセットしました",
+        next_found: |n| format!("再スキャン：残り {n} 件"),
+        results_near: |lo, hi| format!("結果を {lo:#X}…{hi:#X} に絞りました"),
+        group_two: "値を2つ以上、スペースで区切って入力してください。",
+        group_too_common: "よくある値が含まれ、すべては調べられませんでした。もっと珍しい値を使ってください。",
+        find_found: |n| format!("検索：{n} 件一致"),
+        find_bad_bytes: "16進数を2桁ずつ入力し、任意のバイトは ?? にしてください。例: 4A ?? 3C 90",
+
+        added: |addr| format!("{addr:#x} をテーブルに追加しました"),
+        cleared: |n| format!("テーブルを消去しました（{n} 項目）"),
+        applied: |label| format!("「{label}」を適用しました"),
+        no_address: "この項目のアドレスを今は求められません。",
+        saved: |path| format!("{path} に保存しました"),
+        save_failed: |why| format!("保存できません：{why}"),
+        loaded: |path| format!("{path} を読み込みました"),
+        load_failed: |why| format!("読み込めません：{why}"),
+        not_a_table: "GameGene のテーブルではありません",
+        newer_table: "新しい GameGene で作られたテーブルです",
+
+        ptr_scanning: |addr| format!("{addr:#x} へのポインタパスを検索中…"),
+        ptr_none: "ポインタパスが見つかりません。もう一度試すか、元のアドレスのまま使ってください。",
+        ptr_cancelled: "ポインタ検索をキャンセルしました",
+        ptr_found: |n| format!("ポインタパス {n} 件。ゲームを再起動して絞り込めます。"),
+        ptr_partial: |n| format!("キャンセルまでに見つかったポインタパス：{n} 件"),
+        ptr_limit: "ポインタが多すぎるため、一部のパスが抜けている可能性があります。",
+        ptr_need_address: "値の現在のアドレスを16進数で入力してください。",
+        ptr_none_left: |before, addr| format!("{before} 件のパスはどれも {addr:#x} に届きません"),
+        ptr_left: |left, before, addr| format!("{before} 件中 {left} 件のパスが {addr:#x} に届きます"),
+        pinned: |label| format!("「{label}」をピン留めしました。再起動後も使えます"),
+
+        write_failed: |why| format!("書き込めません：{why}"),
+        wrote: |value, addr| format!("{addr:#x} に {value} を書き込みました"),
+        byte_restored: |addr, byte| format!("元に戻しました {addr:#014X} = {byte:02X}"),
+
+        arr_need_address: "配列のアドレスを16進数で入力してください。",
+        arr_found: |bytes, fields| format!("1レコード {bytes} バイト、フィールド {fields} 個"),
+        arr_not_found: "レコードサイズを検出できません。ストライドを入力して「適用」を押してください。",
+        arr_bad_stride: "ストライドは4以上の整数で入力してください。",
+        fill_no_array: "先に配列を検出してください。",
+        fill_whole_only: "インクリメントは整数のフィールドだけで使えます。",
+        fill_bad_number: "開始とステップは整数で入力してください。",
+        fill_ready: |n| format!("{n} 個の値を書き込みます。確認して「適用」を押してください。"),
+        fill_no_preview: "先に「プレビュー」を押してください。",
+        fill_done: |n| format!("{n} 個の値を書き込みました。「元に戻す」で復元できます。"),
+        fill_undone: |n| format!("{n} 個の値を元に戻しました"),
+        nothing_to_undo: "元に戻すものがありません。",
+    },
 };

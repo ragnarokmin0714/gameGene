@@ -8,7 +8,9 @@ impl GameGeneApp {
             Ok(src) => self.attached(Arc::from(src), pid, name),
             Err(e) => {
                 self.leave_process();
-                self.status = format!("Attach failed: {e} — try running as Administrator");
+                self.attach.failed = true;
+                let tr = self.tr();
+                self.status = (tr.msg.attach_failed)(&mem_reason(tr, &e));
             }
         }
     }
@@ -52,6 +54,7 @@ impl GameGeneApp {
         self.attach.pid = None;
         self.attach.name.clear();
         self.attach.game.clear();
+        self.attach.failed = false;
 
         if let Some(mut job) = self.scan.job.take() {
             job.request_cancel();
@@ -66,6 +69,9 @@ impl GameGeneApp {
         self.group.results.clear();
         self.group.scanned = false;
 
+        if let Some(mut job) = self.find.job.take() {
+            job.request_cancel();
+        }
         self.find.results.clear();
         self.find.pinned = None;
         self.find.pinned_text.clear();
@@ -97,9 +103,9 @@ impl GameGeneApp {
                         self.attach.processes = list_processes();
                     }
                 });
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.attach.filter).hint_text(tr.filter_hint),
-                );
+                hinted(ui, &mut self.attach.filter, tr.filter_hint, |t| {
+                    egui::TextEdit::singleline(t)
+                });
 
                 // Attach / detach controls for the selected process.
                 ui.horizontal(|ui| {
@@ -125,7 +131,7 @@ impl GameGeneApp {
                     }
                     if self.source.is_some() && ui.button(tr.detach).clicked() {
                         self.leave_process();
-                        self.status = "Detached".into();
+                        self.status = tr.msg.detached.into();
                     }
                 });
 
@@ -155,7 +161,7 @@ impl GameGeneApp {
                         egui::Color32::from_rgb(52, 199, 89),
                         format!("{}{}", tr.attached_prefix, self.attach.name),
                     );
-                } else if self.status.starts_with("Attach failed") {
+                } else if self.attach.failed {
                     ui.colored_label(egui::Color32::from_rgb(255, 69, 58), tr.attach_failed);
                 }
 

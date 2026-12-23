@@ -292,4 +292,76 @@ pub struct Tr {
     pub m_unchanged: &'static str,
     pub m_increased: &'static str,
     pub m_decreased: &'static str,
+
+    pub msg: Msg,
+}
+
+/// What the status bar says. A message with something to fill in is a function,
+/// so each language puts it where its own grammar wants it, and the compiler
+/// checks what goes in.
+pub struct Msg {
+    pub ready: fn(&str) -> String,
+    pub attach_first: &'static str,
+    pub attach_failed: fn(&str) -> String,
+    pub detached: &'static str,
+
+    pub scan_reset: &'static str,
+    pub scan_cancelled: &'static str,
+    pub need_first_scan: &'static str,
+    /// What was typed, and the type it does not fit.
+    pub not_a_value: fn(&str, &str) -> String,
+    pub settle_left: fn(u32) -> String,
+    pub first_none: &'static str,
+    pub first_found: fn(usize) -> String,
+    pub first_stopped: fn(usize) -> String,
+    pub next_none: &'static str,
+    pub next_found: fn(usize) -> String,
+    /// The results filter was set to a window around a search hit.
+    pub results_near: fn(u64, u64) -> String,
+    pub group_two: &'static str,
+    /// Follows the result of a group scan.
+    pub group_too_common: &'static str,
+    pub find_found: fn(usize) -> String,
+    pub find_bad_bytes: &'static str,
+
+    pub added: fn(u64) -> String,
+    pub cleared: fn(usize) -> String,
+    pub applied: fn(&str) -> String,
+    /// The module is gone, or the pointer path broke.
+    pub no_address: &'static str,
+    pub saved: fn(&str) -> String,
+    pub save_failed: fn(&str) -> String,
+    pub loaded: fn(&str) -> String,
+    pub load_failed: fn(&str) -> String,
+    pub not_a_table: &'static str,
+    pub newer_table: &'static str,
+
+    pub ptr_scanning: fn(u64) -> String,
+    pub ptr_none: &'static str,
+    pub ptr_cancelled: &'static str,
+    pub ptr_found: fn(usize) -> String,
+    pub ptr_partial: fn(usize) -> String,
+    /// Follows the result of a pointer search.
+    pub ptr_limit: &'static str,
+    pub ptr_need_address: &'static str,
+    pub ptr_none_left: fn(usize, u64) -> String,
+    pub ptr_left: fn(usize, usize, u64) -> String,
+    pub pinned: fn(&str) -> String,
+
+    pub write_failed: fn(&str) -> String,
+    pub wrote: fn(&str, u64) -> String,
+    pub byte_restored: fn(u64, u8) -> String,
+
+    pub arr_need_address: &'static str,
+    pub arr_found: fn(usize, usize) -> String,
+    pub arr_not_found: &'static str,
+    pub arr_bad_stride: &'static str,
+    pub fill_no_array: &'static str,
+    pub fill_whole_only: &'static str,
+    pub fill_bad_number: &'static str,
+    pub fill_ready: fn(usize) -> String,
+    pub fill_no_preview: &'static str,
+    pub fill_done: fn(usize) -> String,
+    pub fill_undone: fn(usize) -> String,
+    pub nothing_to_undo: &'static str,
 }

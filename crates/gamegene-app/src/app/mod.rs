@@ -4,9 +4,7 @@
 use eframe::egui::{self, Key, RichText};
 use gamegene_core::constants::{APP_NAME, REFRESH_INTERVAL_MS, SETTLE_INTERVAL_MS, SETTLE_PASSES};
 use gamegene_core::fill::{plan_fixed, plan_increment};
-use gamegene_core::find::{
-    find_pattern, parse_aob, preview, text_pattern, Pattern, PreviewStyle, TextEncoding,
-};
+use gamegene_core::find::{parse_aob, preview, text_pattern, PreviewStyle, TextEncoding};
 use gamegene_core::group::{GroupHit, GroupQuery};
 use gamegene_core::hexview::{ascii_char, focus_on, interpret, selected_offset};
 use gamegene_core::pointer::revalidate;
@@ -14,7 +12,7 @@ use gamegene_core::scan::{Compare, ResultFilter, ScanSession};
 use gamegene_core::structure::{dissect, infer_fields, Field, StrideOptions};
 use gamegene_core::table::{CheatTable, Locator, TableEntry};
 use gamegene_core::value::{ScanValue, ValueType};
-use gamegene_core::{read_prefix, MemorySource};
+use gamegene_core::{read_prefix, MemError, MemorySource, ScanError, TableError};
 use gamegene_platform::{
     attach, foreground_process, list_processes, pref_store, ProcessInfo, BACKEND_NAME,
 };
@@ -30,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 mod array;
 mod chrome;
+mod find_job;
 mod freezer;
 mod memview;
 mod pointer_job;
@@ -42,6 +41,7 @@ mod types;
 mod watch;
 mod watch_job;
 
+use find_job::FindJob;
 use scan_job::{GroupDone, GroupJob, JobDone, JobKind, ScanJob};
 
 /// User-facing scan predicate choices.
@@ -252,6 +252,7 @@ struct FindPanel {
     /// per frame would be thousands of syscalls a second for a list that only
     /// ever shows a screenful.
     results: Vec<FindHit>,
+    job: Option<FindJob>,
     pinned_text: String,
     /// The hit whose surroundings are pinned open below the list, and the text
     /// read there. Pinned because a hover tooltip vanishes the moment the
@@ -317,6 +318,7 @@ impl Default for ScanPanel {
 impl Default for FindPanel {
     fn default() -> Self {
         FindPanel {
+            job: None,
             query: String::new(),
             mode: FindMode::Text,
             results: Vec::new(),
@@ -358,6 +360,8 @@ struct Attach {
     /// The attached process. Not `selected_pid`, which is only the highlighted
     /// row and moves with a click.
     pid: Option<u32>,
+    /// The last attempt to attach was refused.
+    failed: bool,
     /// Pid and name of the last process attached to, kept after detaching: it
     /// is what the table's addresses belong to.
     last: Option<(u32, String)>,
@@ -564,7 +568,7 @@ impl GameGeneApp {
             keys: saved.keys,
             show_settings: false,
             capturing: None,
-            status: format!("Ready — {BACKEND_NAME}"),
+            status: (saved.lang.strings().msg.ready)(BACKEND_NAME),
             started: Instant::now(),
         }
     }
@@ -608,6 +612,7 @@ impl eframe::App for GameGeneApp {
         // cancel). Kept before drawing so this frame shows the outcome.
         self.poll_scan_job();
         self.poll_group_job();
+        self.poll_find_job();
         self.tick_settle_filter();
 
         self.handle_shortcuts(ctx);
@@ -668,25 +673,45 @@ fn control_edit(text: &mut String, width: f32) -> egui::TextEdit<'_> {
         .min_size(egui::vec2(0.0, theme::CONTROL_HEIGHT))
 }
 
-/// A [`control_edit`] for a value, which says in grey what belongs in it while it
-/// is empty, and gets a red frame then if a scan was refused for it (`missing`).
+/// Add the text box `edit` makes, with `hint` in grey inside it while it is
+/// empty.
 ///
 /// The hint is painted here because egui's `hint_text` takes the theme's text
 /// colour where a theme sets one, which makes the hint look typed, and sits at
-/// the top of a box this tall.
-fn hinted_edit(ui: &mut egui::Ui, text: &mut String, hint: &str, missing: bool) {
-    let margin = egui::vec2(4.0, 2.0);
-    // The rectangle that comes back is the text's, inside the margin.
-    let inner = ui.add(control_edit(text, 120.0).margin(margin)).rect;
+/// the top of a box as tall as a [`control_edit`].
+fn hinted(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    hint: &str,
+    edit: impl for<'t> FnOnce(&'t mut String) -> egui::TextEdit<'t>,
+) -> egui::Response {
+    let resp = ui.add(edit(text));
     if text.is_empty() {
-        ui.painter().with_clip_rect(inner).text(
-            inner.left_center(),
-            egui::Align2::LEFT_CENTER,
-            hint,
-            egui::TextStyle::Body.resolve(ui.style()),
-            ui.visuals().weak_text_color(),
-        );
+        paint_hint(ui, resp.rect, hint, egui::TextStyle::Body);
     }
+    resp
+}
+
+/// Write `hint` in grey into an empty text box, cut short with "…" where it does
+/// not fit. `inner` is the box's response rectangle, which for a `TextEdit` is
+/// the text's, inside the margin.
+fn paint_hint(ui: &egui::Ui, inner: egui::Rect, hint: &str, style: egui::TextStyle) {
+    let color = ui.visuals().weak_text_color();
+    let font = style.resolve(ui.style());
+    let mut job = egui::text::LayoutJob::simple_singleline(hint.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(inner.width());
+    let galley = ui.fonts(|f| f.layout_job(job));
+    let at = egui::Align2::LEFT_CENTER
+        .anchor_size(inner.left_center(), galley.size())
+        .min;
+    ui.painter().galley(at, galley, color);
+}
+
+/// The box for a value to scan for. It gets a red frame while it is empty after
+/// a scan was refused for that (`missing`).
+fn value_edit(ui: &mut egui::Ui, text: &mut String, hint: &str, missing: bool) {
+    let margin = egui::vec2(4.0, 2.0);
+    let inner = hinted(ui, text, hint, |t| control_edit(t, 120.0).margin(margin)).rect;
     if missing && text.trim().is_empty() {
         ui.painter().rect_stroke(
             inner.expand2(margin),
@@ -700,14 +725,29 @@ fn hinted_edit(ui: &mut egui::Ui, text: &mut String, hint: &str, missing: bool) 
 /// of taller widgets (inputs, buttons) top-aligns — it shares the row's top,
 /// not its centreline — so the text sits noticeably high. Sizing the label to
 /// the control height and letting `add_sized` centre it fixes the alignment.
-fn bar_label(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let w = ui.fonts(|f| {
+///
+/// It is also laid out as one line first: in a row that wraps, a plain label
+/// that does not fit is broken in the middle and its second half lands on the
+/// widgets before it.
+fn bar_label(ui: &mut egui::Ui, text: impl Into<RichText>) -> egui::Response {
+    let galley = egui::WidgetText::from(text.into()).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::TextStyle::Body,
+    );
+    let size = [galley.size().x, theme::CONTROL_HEIGHT];
+    ui.add_sized(size, egui::Label::new(galley))
+}
+
+/// How wide `text` is on one line.
+fn text_width(ui: &egui::Ui, text: &str, style: egui::TextStyle) -> f32 {
+    let font = style.resolve(ui.style());
+    ui.fonts(|f| {
         f.layout_no_wrap(text.to_owned(), font, egui::Color32::WHITE)
             .size()
             .x
-    });
-    ui.add_sized([w, theme::CONTROL_HEIGHT], egui::Label::new(text))
+    })
 }
 
 /// Format a duration as `HH:MM:SS` for the running-time display.
@@ -732,6 +772,39 @@ fn describe_locator(loc: &Locator) -> String {
         }
         Locator::Absolute(a) => format!("{a:#014X}"),
         other => format!("{other:?}"),
+    }
+}
+
+/// Parse what was typed into a box, or say what is wrong with it.
+fn parse_value(tr: &i18n::Tr, ty: ValueType, text: &str) -> Result<ScanValue, String> {
+    ScanValue::parse(ty, text).map_err(|_| (tr.msg.not_a_value)(text.trim(), ty.label()))
+}
+
+/// Why a read or write failed, to go into a message that already says which it
+/// was: the system's own words where it gave some.
+fn mem_reason(tr: &i18n::Tr, e: &MemError) -> String {
+    match e {
+        MemError::Read { reason, .. } | MemError::Write { reason, .. } => reason.clone(),
+        MemError::Unresolved => tr.msg.no_address.into(),
+        MemError::NotAttached => tr.msg.attach_first.into(),
+        MemError::Io(e) => e.to_string(),
+    }
+}
+
+/// Why a scan could not run.
+fn scan_reason(tr: &i18n::Tr, e: &ScanError) -> String {
+    match e {
+        ScanError::NeedsPrevious(_) => tr.msg.need_first_scan.into(),
+        ScanError::Parse(_) => tr.bad_value.into(),
+    }
+}
+
+/// Why a cheat table could not be saved or loaded.
+fn table_reason(tr: &i18n::Tr, e: &TableError) -> String {
+    match e {
+        TableError::Io(e) => e.to_string(),
+        TableError::Format(_) => tr.msg.not_a_table.into(),
+        TableError::Version { .. } => tr.msg.newer_table.into(),
     }
 }
 
@@ -1184,5 +1257,108 @@ mod tests {
         app.watch.show = false;
         app.watch.job = None;
         assert!(app.watch.job.is_none());
+    }
+
+    /// What the main screen shows at `size` on scan tab `tab`: every piece of
+    /// text, and those of them that their panel cuts off at the side.
+    fn main_screen(size: egui::Vec2, lang: Lang, tab: ScanTab) -> (Vec<String>, Vec<String>) {
+        let ctx = egui::Context::default();
+        let mut app = app_with_session(&ctx);
+        app.lang = lang;
+        app.scan_tab = tab;
+        app.attach.processes.clear();
+        app.add_to_table(BASE, ValueType::I32);
+        app.group.scanned = true;
+        app.group.results = vec![GroupHit {
+            anchor: 0x7FF6_1234_5678,
+            others: vec![0x7FF6_1234_567C, 0x7FF6_1234_5680],
+        }];
+        app.find.pinned = Some(BASE);
+        app.find.results = vec![FindHit {
+            addr: 0x7FF6_1234_5678,
+            encoding: "UTF-16",
+            style: PreviewStyle::Text(TextEncoding::Utf16Le),
+            preview: "gold: 2135 · ".repeat(8),
+        }];
+        let screen = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        };
+        let frame = || {
+            ctx.run(screen.clone(), |ctx| {
+                app.process_panel(ctx);
+                app.table_panel(ctx);
+                app.scan_panel(ctx);
+            })
+        };
+        // Sizes settle over a few frames; only the last one counts.
+        let last = std::iter::repeat_with(frame).nth(3).unwrap();
+        let (mut shown, mut cut) = (Vec::new(), Vec::new());
+        for s in last.shapes {
+            if let egui::Shape::Text(t) = &s.shape {
+                let text = t.galley.rect.translate(t.pos.to_vec2()).x_range();
+                let clip = s.clip_rect.x_range().expand(0.5);
+                if !(clip.contains(text.min) && clip.contains(text.max)) {
+                    cut.push(t.galley.text().to_owned());
+                }
+                shown.push(t.galley.text().to_owned());
+            }
+        }
+        (shown, cut)
+    }
+
+    /// The Search button was cut off at the size the window opens with, and Reset
+    /// was out of sight altogether in a small one.
+    #[test]
+    fn every_scan_button_is_in_view_down_to_the_smallest_window() {
+        for size in [crate::MIN_WINDOW, crate::DEFAULT_WINDOW] {
+            for lang in [Lang::En, Lang::ZhHant, Lang::Ja] {
+                let tr = lang.strings();
+                for (tab, buttons) in [
+                    (ScanTab::Value, vec![tr.next_scan, tr.settle, tr.reset]),
+                    (ScanTab::Group, vec![tr.next_scan, tr.reset, tr.add_table]),
+                    (ScanTab::Find, vec![tr.find_search, tr.find_narrow, "×"]),
+                ] {
+                    let (shown, cut) = main_screen(size.into(), lang, tab);
+                    assert!(cut.is_empty(), "cut off at {size:?}: {cut:?}");
+                    for b in buttons {
+                        assert!(shown.iter().any(|t| t == b), "no {b} at {size:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Closing Settings while it waits for a key left it waiting: the shortcuts
+    /// were dead, and the next key typed anywhere became one.
+    #[test]
+    fn closing_settings_stops_waiting_for_a_shortcut_key() {
+        let ctx = egui::Context::default();
+        let mut app = app_with_session(&ctx);
+        let before = app.keys.get(Action::Save).label();
+        app.show_settings = true;
+        app.capturing = Some(Action::Save);
+        let _ = ctx.run(Default::default(), |ctx| app.settings_window(ctx));
+        assert!(app.capturing.is_some(), "still open, still waiting");
+
+        app.show_settings = false;
+        let _ = ctx.run(Default::default(), |ctx| app.settings_window(ctx));
+        let _ = ctx.run(pressed(Key::K), |ctx| app.handle_shortcuts(ctx));
+        assert_eq!(app.keys.get(Action::Save).label(), before);
+    }
+
+    /// The panel keeps saying so until the next attempt, whatever else the
+    /// status bar says in between.
+    #[test]
+    fn a_refused_attach_is_shown_until_the_next_attempt() {
+        let ctx = egui::Context::default();
+        let mut app = GameGeneApp::with_context(&ctx);
+        app.lang = Lang::ZhHant;
+        app.attach_to(u32::MAX, "gone.exe".into());
+        assert!(app.attach.failed && app.source.is_none());
+        assert!(app.status.starts_with("連接失敗"), "{}", app.status);
+
+        app.attached(Arc::new(MockMemory::new(BASE, 64)), 1, "game.exe".into());
+        assert!(!app.attach.failed);
     }
 }

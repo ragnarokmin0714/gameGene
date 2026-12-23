@@ -232,6 +232,7 @@ memory as a number at all. Some games keep their stats as text in Unity's
 **PlayerPrefs**, search for the amount you see in the game, and write a new one.
 
 Load your save first and edit after: loading usually overwrites these values.
+Then save in the game. An edit the game never saved is gone when it restarts.
 Before the first edit GameGene saves all of them to a `.reg` file and shows
 where; double-click it to put everything back.
 

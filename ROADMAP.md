@@ -16,7 +16,8 @@ on what is not ticked. Ticked items were seen working on 0.23.0-rc.4
       ones are now recovered from the game's own key list.
 - [x] Searching for the amount on screen finds the entry.
 - [x] The running game shows an edit after changing screens or buying something,
-      and keeps it through saving and loading.
+      and keeps it through saving and loading. After a restart it is there only
+      if the game was saved; the window says so since rc.5.
 - [x] *Undo* restores the value.
 - [ ] *Undo* also brings back a value that was only deleted from the box.
 - [ ] Double-clicking the backup `.reg` restores everything.
@@ -25,8 +26,7 @@ on what is not ticked. Ticked items were seen working on 0.23.0-rc.4
 **Types window**, on a Mono game (one with a `<Game>_Data\Managed` folder):
 
 - [x] *Detect* finds the folder (rc.2: 154 assemblies, 10910 types, none
-      missing). A count of zero missing shows nothing at all, which read as
-      ambiguous: say "0" instead.
+      missing).
 - [x] A `MonoBehaviour` subclass shows offsets rather than a refusal (rc.2).
 - [x] Find one plain field by scanning, pick its type, enter the address and
       choose that field as what the address is. The *other* fields' values
@@ -50,6 +50,7 @@ it, none has run on Windows by hand):
       the status bar says so; a pinned entry still is.
 - [ ] An unknown-value scan, then *Unchanged*, on a game using several GB: memory
       use hardly rises.
+- [ ] A text search on that game: the window keeps moving, and *Cancel* works.
 
 **Watchpoints**: the two checks listed under *Watchpoints* below, and only once
 the Windows CI job is green: `watch_live` is what shows that stopping a watch
@@ -339,9 +340,6 @@ save editor that knows any particular game.
   recovered from text the game stores, so without such a list they stay garbled.
   The keys written in its code are string constants in its own assemblies (the
   `#US` heap), a second place to try against the hashes.
-- **Hints as bright as typed text.** On the dark and warm themes an empty box
-  looks filled in. The scan boxes draw their own hint (`hinted_edit`); the other
-  boxes still use egui's.
 
 ## Performance
 
@@ -349,13 +347,21 @@ save editor that knows any particular game.
   cores (`parallel_collect`, 0.14.0) and monomorphized per value type, so the
   remaining win is per-core throughput. The byte/text finder already gets this
   from `memchr`; the value scan does not.
-- **Page-granular retry in the pointer scan and the byte/text finder.** The
-  value and group scans read around an unmapped page since 0.23.0-rc.3
-  (`read_spans`); `pointer.rs` and `find.rs` still skip a whole 4 MiB chunk when
-  one read fails.
 
 ## Platform / robustness
 
+- **Say when the game has closed.** The panel keeps saying *Attached* in green
+  and every value turns into a dash. Needs a "still running?" question on
+  `MemorySource`; on Windows `GetExitCodeProcess` answers it with the access the
+  handle already has.
+- **Say when the game is 32-bit.** Its pointers are four bytes, so a pointer scan
+  finds nothing, without a word about why.
+- **Skip read-only memory in a value scan.** `MemoryRegion::writable` is filled in
+  and nothing uses it. Leaving code and constants out would make the scan faster
+  and the list shorter; it has to be a choice, since a few games keep values in
+  pages they unlock only to write.
+- **Harden the release workflow**: run the tests before it publishes, build with
+  `--locked`, pin the actions by commit.
 - macOS backend (`mach_vm_read_overwrite` / `mach_vm_write`) behind the
   existing `MemorySource` trait.
 

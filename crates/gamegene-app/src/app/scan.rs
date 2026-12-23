@@ -6,7 +6,7 @@ use super::*;
 impl GameGeneApp {
     /// Translate the current UI mode + inputs into a [`Compare`].
     fn build_compare(&self) -> Result<Compare, String> {
-        let parse = |t: &str| ScanValue::parse(self.scan.value_type, t).map_err(|e| e.to_string());
+        let parse = |t: &str| parse_value(self.tr(), self.scan.value_type, t);
         Ok(match self.scan.mode {
             ScanMode::Exact => Compare::Exact(parse(&self.scan.value_text)?),
             ScanMode::GreaterThan => Compare::GreaterThan(parse(&self.scan.value_text)?),
@@ -75,7 +75,7 @@ impl GameGeneApp {
             return; // a scan is already running
         }
         let Some(src) = self.source.clone() else {
-            self.status = "Attach to a process first.".into();
+            self.status = self.tr().msg.attach_first.into();
             return;
         };
         let Some(compare) = self.compare_or_explain() else {
@@ -83,15 +83,29 @@ impl GameGeneApp {
         };
         // Relative predicates need a previous scan; reject before spawning so
         // the error shows immediately rather than after a thread round-trip.
-        if let Err(e) = compare_valid_for_first(compare) {
-            self.status = e;
+        if needs_previous(compare) {
+            self.status = self.tr().msg.need_first_scan.into();
             return;
         }
         // A fresh scan starts from a fresh view; a display type left over from
         // the last hunt would silently re-interpret the new results.
         self.scan.display_as = None;
-        self.status = "Scanning…".into();
+        self.status = self.tr().scanning.into();
         self.scan.job = Some(ScanJob::first(src, self.scan.value_type, compare));
+    }
+
+    /// Drop the candidates and start over. Not while a scan runs: it would
+    /// put its result back a moment later.
+    pub(super) fn reset_scan(&mut self) {
+        if self.scan.job.is_some() {
+            return;
+        }
+        self.scan.session = None;
+        self.scan.mode = ScanMode::Exact;
+        self.scan.value_missing = false;
+        self.scan.settle_left = 0;
+        self.scan.settle_next = None;
+        self.status = self.tr().msg.scan_reset.into();
     }
 
     pub(super) fn do_next_scan(&mut self) {
@@ -192,10 +206,14 @@ impl GameGeneApp {
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     bar_label(ui, tr.filter_addr);
-                    ui.label("0x");
-                    ui.add(control_edit(&mut self.scan.addr_min, 110.0).hint_text(tr.filter_from));
-                    ui.label("…0x");
-                    ui.add(control_edit(&mut self.scan.addr_max, 110.0).hint_text(tr.filter_to));
+                    bar_label(ui, "0x");
+                    hinted(ui, &mut self.scan.addr_min, tr.filter_from, |t| {
+                        control_edit(t, 110.0)
+                    });
+                    bar_label(ui, "…0x");
+                    hinted(ui, &mut self.scan.addr_max, tr.filter_to, |t| {
+                        control_edit(t, 110.0)
+                    });
                 });
                 ui.horizontal_wrapped(|ui| {
                     bar_label(ui, tr.filter_value);
@@ -217,9 +235,13 @@ impl GameGeneApp {
                             }
                         });
                     if self.scan.filter_value == ValueFilter::Between {
-                        ui.add(control_edit(&mut self.scan.lo, 90.0).hint_text(tr.value_hint));
-                        ui.label("…");
-                        ui.add(control_edit(&mut self.scan.hi, 90.0).hint_text(tr.value_hint));
+                        hinted(ui, &mut self.scan.lo, tr.value_hint, |t| {
+                            control_edit(t, 90.0)
+                        });
+                        bar_label(ui, "…");
+                        hinted(ui, &mut self.scan.hi, tr.value_hint, |t| {
+                            control_edit(t, 90.0)
+                        });
                     }
                     if ui.button(tr.filter_clear).clicked() {
                         self.scan.addr_min.clear();
@@ -251,14 +273,14 @@ impl GameGeneApp {
     /// `Unchanged` passes without disturbing what the user has selected.
     fn narrow_with(&mut self, compare: Compare) {
         let Some(src) = self.source.clone() else {
-            self.status = "Run a first scan before narrowing.".into();
+            self.status = self.tr().msg.need_first_scan.into();
             return;
         };
         let Some(session) = self.scan.session.take() else {
-            self.status = "Run a first scan before narrowing.".into();
+            self.status = self.tr().msg.need_first_scan.into();
             return;
         };
-        self.status = "Narrowing…".into();
+        self.status = self.tr().narrowing.into();
         self.scan.job = Some(ScanJob::next(src, Box::new(session), compare));
     }
 
@@ -301,10 +323,7 @@ impl GameGeneApp {
                 self.scan.settle_next =
                     Some(Instant::now() + Duration::from_millis(SETTLE_INTERVAL_MS));
                 self.narrow_with(Compare::Unchanged);
-                self.status = format!(
-                    "Dropping fluctuating values… {} left",
-                    self.scan.settle_left
-                );
+                self.status = (self.tr().msg.settle_left)(self.scan.settle_left.into());
             }
         }
     }
@@ -324,37 +343,35 @@ impl GameGeneApp {
         // The only place a session is installed, so the only one where the list
         // on screen can go stale.
         self.scan.shown = None;
+        let msg = &self.tr().msg;
         match done {
             JobDone::First(result) => {
                 if cancelling {
-                    self.status = "Scan cancelled".into();
+                    self.status = msg.scan_cancelled.into();
                     return;
                 }
                 match result {
                     // No matches: nothing to narrow, so auto-reset (leave the
                     // session empty) — the next First scan is immediately usable.
                     Ok(s) if s.is_empty() && !s.truncated() => {
-                        self.status = "First scan: 0 matches — reset".into();
+                        self.status = msg.first_none.into();
                     }
                     Ok(s) => {
                         self.status = if s.truncated() {
-                            format!(
-                                "Stopped at {} matches — value too common, narrow it",
-                                s.len()
-                            )
+                            (msg.first_stopped)(s.len())
                         } else {
-                            format!("First scan: {} matches", s.len())
+                            (msg.first_found)(s.len())
                         };
                         self.scan.session = Some(s);
                     }
-                    Err(e) => self.status = e.to_string(),
+                    Err(e) => self.status = scan_reason(self.tr(), &e),
                 }
             }
             JobDone::Next { session, result } => {
                 // Put the session back regardless; narrowing mutates it in place.
                 let session = *session;
                 if cancelling {
-                    self.status = "Scan cancelled".into();
+                    self.status = msg.scan_cancelled.into();
                     self.scan.session = Some(session);
                     return;
                 }
@@ -362,14 +379,14 @@ impl GameGeneApp {
                     // Narrowed to nothing: auto-reset instead of leaving a dead,
                     // empty candidate set that can only be Reset by hand.
                     Ok(()) if session.is_empty() => {
-                        self.status = "Narrowed to 0 matches — reset".into();
+                        self.status = msg.next_none.into();
                     }
                     Ok(()) => {
-                        self.status = format!("Narrowed to {} matches", session.len());
+                        self.status = (msg.next_found)(session.len());
                         self.scan.session = Some(session);
                     }
                     Err(e) => {
-                        self.status = e.to_string();
+                        self.status = scan_reason(self.tr(), &e);
                         self.scan.session = Some(session);
                     }
                 }
@@ -377,9 +394,13 @@ impl GameGeneApp {
         }
     }
 
+    /// Start a text or byte search on a background thread.
     fn do_find(&mut self) {
-        let Some(src) = self.source.as_deref() else {
-            self.status = "Attach to a process first.".into();
+        if self.find.job.is_some() {
+            return;
+        }
+        let Some(src) = self.source.clone() else {
+            self.status = self.tr().msg.attach_first.into();
             return;
         };
         let query = self.find.query.trim();
@@ -388,7 +409,7 @@ impl GameGeneApp {
         }
         // Text runs both encodings and keeps whichever matched, so a game's
         // choice of string representation never has to be guessed.
-        let passes: Vec<(Pattern, &'static str, PreviewStyle)> = match self.find.mode {
+        let passes = match self.find.mode {
             FindMode::Text => vec![
                 (
                     text_pattern(query, TextEncoding::Utf8),
@@ -403,54 +424,57 @@ impl GameGeneApp {
             ],
             FindMode::Aob => match parse_aob(query) {
                 Ok(p) => vec![(p, "", PreviewStyle::Hex)],
-                Err(e) => {
-                    self.status = format!("Bad pattern: {e}");
+                Err(_) => {
+                    self.status = self.tr().msg.find_bad_bytes.into();
                     return;
                 }
             },
         };
 
-        let cap = gamegene_core::constants::MAX_RESULTS_DISPLAY;
-        let mut hits: Vec<FindHit> = Vec::new();
-        let mut per_encoding = Vec::new();
-        for (pattern, encoding, style) in passes {
-            let found = find_pattern(src, &pattern, cap);
-            per_encoding.push((encoding, found.len()));
-            for addr in found {
-                let bytes = read_context(src, addr, PREVIEW_BYTES);
-                hits.push(FindHit {
-                    addr,
-                    encoding,
-                    style,
-                    preview: preview(&bytes, style, PREVIEW_CHARS),
-                });
-            }
-        }
-        hits.sort_unstable_by_key(|h| h.addr);
-        hits.truncate(cap);
+        self.status = self.tr().scanning.into();
+        self.find.job = Some(FindJob::start(
+            src,
+            passes,
+            gamegene_core::constants::MAX_RESULTS_DISPLAY,
+        ));
+    }
 
-        self.status = if per_encoding.len() > 1 {
+    /// Poll a running search; list what it found, or keep the old list if it
+    /// was cancelled.
+    pub(super) fn poll_find_job(&mut self) {
+        let Some(job) = self.find.job.as_mut() else {
+            return;
+        };
+        let cancelling = job.is_cancelling();
+        let Some(done) = job.poll() else {
+            return;
+        };
+        self.find.job = None;
+        let msg = &self.tr().msg;
+        if cancelling {
+            self.status = msg.scan_cancelled.into();
+            return;
+        }
+        self.status = (msg.find_found)(done.hits.len());
+        if done.counts.len() > 1 {
             // Naming the count per encoding is the quickest way to see that a
             // search "found nothing" only in the encoding you expected.
-            let parts: Vec<String> = per_encoding
-                .iter()
-                .map(|(e, n)| format!("{e} {n}"))
+            let parts: Vec<String> = (done.counts.iter())
+                .map(|(encoding, n)| format!("{encoding} {n}"))
                 .collect();
-            format!("Found {} match(es) — {}", hits.len(), parts.join(", "))
-        } else {
-            format!("Found {} match(es)", hits.len())
-        };
+            self.status += &format!(" — {}", parts.join(", "));
+        }
         // The old pin points into the previous search's results; keeping it open
         // would show text unrelated to what is now listed.
         self.find.pinned = None;
         self.find.pinned_text.clear();
-        self.find.results = hits;
+        self.find.results = done.hits;
     }
 
     /// Parse the group-scan query into typed queries (at least two), reporting
     /// problems in the status line.
     fn parse_group_values(&mut self) -> Option<Vec<GroupQuery>> {
-        let queries = match parse_group_query(self.scan.value_type, &self.group.query) {
+        let queries = match parse_group_query(self.tr(), self.scan.value_type, &self.group.query) {
             Ok(q) => q,
             Err(e) => {
                 self.status = e;
@@ -458,7 +482,7 @@ impl GameGeneApp {
             }
         };
         if queries.len() < 2 {
-            self.status = "Enter at least two values, separated by spaces.".into();
+            self.status = self.tr().msg.group_two.into();
             return None;
         }
         Some(queries)
@@ -474,10 +498,10 @@ impl GameGeneApp {
             return;
         };
         let Some(src) = self.source.clone() else {
-            self.status = "Attach to a process first.".into();
+            self.status = self.tr().msg.attach_first.into();
             return;
         };
-        self.status = "Scanning…".into();
+        self.status = self.tr().scanning.into();
         self.group.job = Some(GroupJob::first(
             src,
             values,
@@ -496,10 +520,10 @@ impl GameGeneApp {
             return;
         };
         let Some(src) = self.source.clone() else {
-            self.status = "Attach to a process first.".into();
+            self.status = self.tr().msg.attach_first.into();
             return;
         };
-        self.status = "Narrowing…".into();
+        self.status = self.tr().narrowing.into();
         self.group.job = Some(GroupJob::next(
             src,
             std::mem::take(&mut self.group.results),
@@ -512,7 +536,7 @@ impl GameGeneApp {
     fn reset_group_scan(&mut self) {
         self.group.results.clear();
         self.group.scanned = false;
-        self.status = "Group scan reset".into();
+        self.status = self.tr().msg.scan_reset.into();
     }
 
     /// Poll a running group scan; install results (or discard on cancel).
@@ -525,8 +549,9 @@ impl GameGeneApp {
             return;
         };
         self.group.job = None;
+        let msg = &self.tr().msg;
         if cancelling {
-            self.status = "Scan cancelled".into();
+            self.status = msg.scan_cancelled.into();
             // A cancelled first scan leaves nothing scanned; a cancelled rescan
             // consumed the old results, so either way there is nothing to keep.
             self.group.scanned = !self.group.results.is_empty();
@@ -538,27 +563,24 @@ impl GameGeneApp {
                 // No matches: auto-reset (stay unlocked) so First scan is
                 // immediately usable again, like the value scan.
                 self.group.scanned = !self.group.results.is_empty();
-                self.status = if self.group.results.is_empty() {
-                    "Group scan: 0 match(es) — reset".into()
-                } else {
-                    format!("Group scan: {} match(es)", self.group.results.len())
+                self.status = match self.group.results.len() {
+                    0 => msg.first_none.into(),
+                    n => (msg.first_found)(n),
                 };
                 // A value so common it exceeded the per-value sweep limit can
                 // hide real groups; say so rather than let the user rescan a
                 // silently incomplete result.
                 if truncated {
-                    self.status
-                        .push_str(" — a value was too common to sweep fully; use rarer values");
+                    self.status += &format!(" — {}", msg.group_too_common);
                 }
             }
             GroupDone::Next(hits) => {
                 self.group.results = hits;
                 if self.group.results.is_empty() {
                     self.group.scanned = false; // narrowed to nothing → reset
-                    self.status = "Group rescan: 0 match(es) — reset".into();
+                    self.status = msg.next_none.into();
                 } else {
-                    self.status =
-                        format!("Group rescan: {} match(es) left", self.group.results.len());
+                    self.status = (msg.next_found)(self.group.results.len());
                 }
             }
         }
@@ -568,7 +590,7 @@ impl GameGeneApp {
         let tr = self.tr();
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.add_space(6.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.scan_tab, ScanTab::Value, tr.tab_value);
                 ui.selectable_value(&mut self.scan_tab, ScanTab::Group, tr.tab_group);
                 ui.selectable_value(&mut self.scan_tab, ScanTab::Find, tr.tab_find);
@@ -589,8 +611,8 @@ impl GameGeneApp {
                 ScanTab::Value => {}
             }
 
-            ui.horizontal(|ui| {
-                ui.label(tr.ty);
+            ui.horizontal_wrapped(|ui| {
+                bar_label(ui, tr.ty);
                 egui::ComboBox::from_id_source("vt")
                     .selected_text(self.scan.value_type.label())
                     .show_ui(ui, |ui| {
@@ -599,7 +621,7 @@ impl GameGeneApp {
                         }
                     });
 
-                ui.label(tr.scan);
+                bar_label(ui, tr.scan);
                 // A running next scan has *taken* the session, so `session` alone
                 // would flip this back to the first-scan list mid-narrow and
                 // clobber the user's choice with `FIRST[0]` — picking Decreased
@@ -621,9 +643,9 @@ impl GameGeneApp {
                     });
             });
 
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 if self.scan.mode.needs_value() {
-                    hinted_edit(
+                    value_edit(
                         ui,
                         &mut self.scan.value_text,
                         tr.value_hint,
@@ -633,8 +655,8 @@ impl GameGeneApp {
                 }
                 if self.scan.mode.needs_two() {
                     let hint = self.upper_hint();
-                    ui.label("…");
-                    hinted_edit(ui, &mut self.scan.value2_text, &hint, false);
+                    bar_label(ui, "…");
+                    value_edit(ui, &mut self.scan.value2_text, &hint, false);
                 }
             });
 
@@ -645,56 +667,46 @@ impl GameGeneApp {
                     JobKind::First => tr.scanning,
                     JobKind::Next => tr.narrowing,
                 };
-                ui.horizontal(|ui| {
-                    let mut bar = egui::ProgressBar::new(job.fraction().unwrap_or(0.0))
-                        .desired_width(220.0)
-                        .text(label);
-                    if job.fraction().is_none() {
-                        bar = bar.animate(true);
-                    }
-                    ui.add(bar);
-                    ui.add_enabled_ui(!job.is_cancelling(), |ui| {
-                        if ui.button(tr.cancel_scan).clicked() {
-                            job.request_cancel();
-                        }
-                    });
-                });
-                // Keep animating the bar while the worker runs.
-                ui.ctx().request_repaint();
+                if progress_row(ui, tr, label, job.fraction(), job.is_cancelling()) {
+                    job.request_cancel();
+                }
             } else {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     // Once a scan is in progress, first scan is disabled until Reset
                     // so an accidental click can't wipe the narrowed results.
-                    ui.add_enabled_ui(!self.narrowing(), |ui| {
-                        if ui.button(tr.first_scan).clicked() {
-                            self.do_first_scan();
-                        }
-                    });
-                    ui.add_enabled_ui(self.narrowing(), |ui| {
-                        if ui.button(tr.next_scan).clicked() {
-                            self.do_next_scan();
-                        }
-                        if ui.button(tr.settle).on_hover_text(tr.settle_hint).clicked() {
-                            self.start_settle_filter();
-                        }
-                    });
+                    let next = self.narrowing();
+                    let first = ui.add_enabled(!next, egui::Button::new(tr.first_scan));
+                    if first.clicked() {
+                        self.do_first_scan();
+                    }
+                    if ui
+                        .add_enabled(next, egui::Button::new(tr.next_scan))
+                        .clicked()
+                    {
+                        self.do_next_scan();
+                    }
+                    if ui
+                        .add_enabled(next, egui::Button::new(tr.settle))
+                        .on_hover_text(tr.settle_hint)
+                        .clicked()
+                    {
+                        self.start_settle_filter();
+                    }
                     if ui.button(tr.reset).clicked() {
-                        self.scan.session = None;
-                        self.scan.mode = ScanMode::Exact;
-                        self.scan.value_missing = false;
-                        self.scan.settle_left = 0;
-                        self.scan.settle_next = None;
-                        self.status = "Scan reset".into();
+                        self.reset_scan();
                     }
                     if let Some(s) = &self.scan.session {
-                        ui.label(RichText::new(format!("{} {}", s.len(), tr.matches)).weak());
+                        bar_label(
+                            ui,
+                            RichText::new(format!("{} {}", s.len(), tr.matches)).weak(),
+                        );
                     }
                 });
             }
 
             ui.separator();
-            ui.horizontal(|ui| {
-                ui.strong(tr.results);
+            ui.horizontal_wrapped(|ui| {
+                bar_label(ui, RichText::new(tr.results).strong());
                 // Re-interpret the same bytes without rescanning: an Int32 scan
                 // finds positive floats too (their bit patterns order the same
                 // way), and this is how you read them back as numbers.
@@ -713,7 +725,7 @@ impl GameGeneApp {
                         }
                     });
                 if self.scan.display_as.is_some() {
-                    ui.label(RichText::new(format!("({})", current.label())).weak());
+                    bar_label(ui, RichText::new(format!("({})", current.label())).weak());
                 }
             });
             self.filter_bar(ui);
@@ -759,7 +771,7 @@ impl GameGeneApp {
         let mut dissect_from = None;
         let mut narrow_to = None;
 
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_source("findmode")
                 .selected_text(match self.find.mode {
                     FindMode::Text => tr.find_text,
@@ -770,17 +782,25 @@ impl GameGeneApp {
                         .on_hover_text(tr.find_text_hint);
                     ui.selectable_value(&mut self.find.mode, FindMode::Aob, tr.find_aob);
                 });
-            let resp = ui.add(control_edit(&mut self.find.query, 220.0).hint_text(tr.find_hint));
+            let resp = hinted(ui, &mut self.find.query, tr.find_hint, |t| {
+                control_edit(t, 220.0)
+            });
             let entered = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if ui.button(tr.find_search).clicked() || entered {
+            let idle = self.find.job.is_none();
+            let search = ui.add_enabled(idle, egui::Button::new(tr.find_search));
+            if search.clicked() || entered {
                 do_find = true;
             }
             if !self.find.results.is_empty() {
-                ui.label(
-                    RichText::new(format!("{} {}", self.find.results.len(), tr.matches)).weak(),
-                );
+                let count = format!("{} {}", self.find.results.len(), tr.matches);
+                bar_label(ui, RichText::new(count).weak());
             }
         });
+        if let Some(job) = self.find.job.as_mut() {
+            if progress_row(ui, tr, tr.scanning, job.fraction(), job.is_cancelling()) {
+                job.request_cancel();
+            }
+        }
         // What this is *for*. Without it the panel is a text box with no stated
         // purpose, and the useful workflow — anchor on a name, then scan nearby
         // — is invisible.
@@ -788,13 +808,12 @@ impl GameGeneApp {
         ui.separator();
 
         // The pinned pane is above the list and fixed in height, so picking
-        // through hits does not make the text you are reading jump around.
+        // through hits does not make the text you are reading jump around. In a
+        // low window it leaves the list half of what there is.
         if let Some(addr) = self.find.pinned {
-            ui.horizontal(|ui| {
-                ui.monospace(
-                    RichText::new(format!("{addr:#014X}"))
-                        .color(egui::Color32::from_rgb(0, 122, 255)),
-                );
+            ui.horizontal_wrapped(|ui| {
+                let address = RichText::new(format!("{addr:#014X}")).monospace();
+                bar_label(ui, address.color(egui::Color32::from_rgb(0, 122, 255)));
                 if ui.small_button(tr.mem_view).clicked() {
                     goto_addr = Some(addr);
                 }
@@ -820,7 +839,7 @@ impl GameGeneApp {
             });
             egui::ScrollArea::vertical()
                 .id_source("find_detail")
-                .max_height(150.0)
+                .max_height((ui.available_height() / 2.0).min(150.0))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     // Selectable so it can be copied out — the whole reason a
@@ -834,6 +853,10 @@ impl GameGeneApp {
             ui.separator();
         }
 
+        // The preview takes what the address and the button leave, so the button
+        // stays in view in a narrow window.
+        let address = text_width(ui, "0x000000000000  UTF-16", egui::TextStyle::Monospace);
+        let preview_width = row_room(ui, address, tr.add_table).clamp(60.0, 300.0);
         egui::ScrollArea::vertical()
             .id_source("find_results")
             .auto_shrink([false, false])
@@ -859,7 +882,7 @@ impl GameGeneApp {
                                 pin_addr = Some(hit.addr);
                             }
                             ui.add_sized(
-                                [300.0, ui.spacing().interact_size.y],
+                                [preview_width, ui.spacing().interact_size.y],
                                 egui::Label::new(RichText::new(&hit.preview).monospace())
                                     .truncate(),
                             );
@@ -903,7 +926,7 @@ impl GameGeneApp {
             self.scan.addr_min = format!("{lo:X}");
             self.scan.addr_max = format!("{hi:X}");
             self.scan_tab = ScanTab::Value;
-            self.status = format!("Results filtered to {lo:#X}…{hi:#X}");
+            self.status = (tr.msg.results_near)(lo, hi);
         }
     }
 
@@ -911,8 +934,8 @@ impl GameGeneApp {
     /// where they all occur within a byte span of each other.
     fn group_tab(&mut self, ui: &mut egui::Ui) {
         let tr = self.tr();
-        ui.horizontal(|ui| {
-            ui.label(tr.ty);
+        ui.horizontal_wrapped(|ui| {
+            bar_label(ui, tr.ty);
             egui::ComboBox::from_id_source("group_vt")
                 .selected_text(self.scan.value_type.label())
                 .show_ui(ui, |ui| {
@@ -925,8 +948,10 @@ impl GameGeneApp {
         let mut do_group = false;
         let mut do_rescan = false;
         let mut do_reset = false;
-        ui.horizontal(|ui| {
-            ui.add(control_edit(&mut self.group.query, 200.0).hint_text(tr.group_values_hint));
+        ui.horizontal_wrapped(|ui| {
+            hinted(ui, &mut self.group.query, tr.group_values_hint, |t| {
+                control_edit(t, 200.0)
+            });
             bar_label(ui, tr.group_span);
             ui.add(egui::DragValue::new(&mut self.group.span).range(4..=65536));
         });
@@ -938,49 +963,33 @@ impl GameGeneApp {
                 JobKind::First => tr.scanning,
                 JobKind::Next => tr.narrowing,
             };
-            ui.horizontal(|ui| {
-                let mut bar = egui::ProgressBar::new(job.fraction().unwrap_or(0.0))
-                    .desired_width(220.0)
-                    .text(label);
-                if job.fraction().is_none() {
-                    bar = bar.animate(true);
-                }
-                ui.add(bar);
-                ui.add_enabled_ui(!job.is_cancelling(), |ui| {
-                    if ui.button(tr.cancel_scan).clicked() {
-                        job.request_cancel();
-                    }
-                });
-            });
-            ui.ctx().request_repaint();
+            if progress_row(ui, tr, label, job.fraction(), job.is_cancelling()) {
+                job.request_cancel();
+            }
         } else {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 // First scan locks after it runs (like value scan) so an
                 // accidental click can't wipe narrowed results — Reset unlocks it.
-                ui.add_enabled_ui(!self.group.scanned, |ui| {
-                    if ui.button(tr.first_scan).clicked() {
-                        do_group = true;
-                    }
-                });
-                ui.add_enabled_ui(self.group.scanned && !self.group.results.is_empty(), |ui| {
-                    if ui.button(tr.next_scan).clicked() {
-                        do_rescan = true;
-                    }
-                });
+                let first = !self.group.scanned;
+                do_group |= ui
+                    .add_enabled(first, egui::Button::new(tr.first_scan))
+                    .clicked();
+                let next = self.group.scanned && !self.group.results.is_empty();
+                do_rescan |= ui
+                    .add_enabled(next, egui::Button::new(tr.next_scan))
+                    .clicked();
                 if ui.button(tr.reset).clicked() {
                     do_reset = true;
                 }
                 if self.group.scanned {
-                    ui.label(
-                        RichText::new(format!("{} {}", self.group.results.len(), tr.matches))
-                            .weak(),
-                    );
+                    let count = format!("{} {}", self.group.results.len(), tr.matches);
+                    bar_label(ui, RichText::new(count).weak());
                 }
             });
         }
         // Live interpretation of the query: floats become v…v+1 ranges, so
         // typing `12` immediately shows the `12…13` that will be searched.
-        if let Ok(qs) = parse_group_query(self.scan.value_type, &self.group.query) {
+        if let Ok(qs) = parse_group_query(tr, self.scan.value_type, &self.group.query) {
             if qs.iter().any(|q| matches!(q, GroupQuery::Range(..))) {
                 let ranges: Vec<String> = qs.iter().map(group_query_label).collect();
                 ui.label(
@@ -1004,6 +1013,10 @@ impl GameGeneApp {
         let mut goto_addr = None;
         let src = self.source.as_deref();
         let vt = self.scan.value_type;
+        let address = text_width(ui, "0x000000000000", egui::TextStyle::Monospace);
+        let room = row_room(ui, address, tr.add_table);
+        let value_width = (room / 2.0).clamp(50.0, 90.0);
+        let offsets_width = (room - value_width).clamp(50.0, 150.0);
         egui::ScrollArea::vertical()
             .id_source("group_results")
             .max_height(ui.available_height())
@@ -1041,7 +1054,7 @@ impl GameGeneApp {
                                 .map(|v| v.display())
                                 .unwrap_or_else(|| "—".into());
                             ui.add_sized(
-                                [90.0, ui.spacing().interact_size.y],
+                                [value_width, ui.spacing().interact_size.y],
                                 egui::Label::new(&now).truncate(),
                             )
                             .on_hover_text(&now);
@@ -1050,7 +1063,7 @@ impl GameGeneApp {
                             // is for repeating arrays, not a single struct).
                             let (cells, lines) = group_offsets(src, vt, hit);
                             ui.add_sized(
-                                [150.0, ui.spacing().interact_size.y],
+                                [offsets_width, ui.spacing().interact_size.y],
                                 egui::Label::new(RichText::new(cells).monospace()).truncate(),
                             )
                             .on_hover_text(format!("{}\n{lines}", tr.group_others_hint));
@@ -1083,6 +1096,8 @@ impl GameGeneApp {
         let vt = self.display_type();
         let mut add_addr = None;
         let mut goto_addr = None;
+        let address = text_width(ui, "0x000000000000", egui::TextStyle::Monospace);
+        let value_width = row_room(ui, address, tr.add_table).clamp(50.0, 90.0);
         egui::ScrollArea::vertical()
             .id_source(id)
             .max_height(ui.available_height())
@@ -1131,7 +1146,7 @@ impl GameGeneApp {
                             // reflow the grid and shake the list; long values
                             // (many decimals) truncate, full value on hover.
                             ui.add_sized(
-                                [90.0, ui.spacing().interact_size.y],
+                                [value_width, ui.spacing().interact_size.y],
                                 egui::Label::new(&now).truncate(),
                             )
                             .on_hover_ui(|ui| {
@@ -1189,13 +1204,11 @@ fn settle_step(passes_left: u8, job_running: bool, has_session: bool, due: bool)
 /// Reject relative predicates for a first scan (they need a previous scan to
 /// compare against). Mirrors the engine's own check, but done before spawning
 /// the worker so the error is immediate.
-fn compare_valid_for_first(c: Compare) -> Result<(), String> {
-    match c {
-        Compare::Changed | Compare::Unchanged | Compare::Increased | Compare::Decreased => Err(
-            "That comparison needs a previous scan — first scan with a value or Unknown.".into(),
-        ),
-        _ => Ok(()),
-    }
+fn needs_previous(c: Compare) -> bool {
+    matches!(
+        c,
+        Compare::Changed | Compare::Unchanged | Compare::Increased | Compare::Decreased
+    )
 }
 
 /// The upper bound that goes with a lower one typed alone: a game that shows 30
@@ -1215,15 +1228,48 @@ fn plus_one(v: ScanValue) -> ScanValue {
     }
 }
 
+/// The width left in a results row for its last text, next to columns `taken`
+/// wide in all and the button labelled `button`.
+fn row_room(ui: &egui::Ui, taken: f32, button: &str) -> f32 {
+    let spacing = ui.spacing();
+    let button = text_width(ui, button, egui::TextStyle::Button) + 2.0 * spacing.button_padding.x;
+    // Between four columns at most, and before the scroll bar.
+    let gaps = 4.0 * spacing.item_spacing.x;
+    ui.available_width() - taken - button - gaps - spacing.scroll.bar_width
+}
+
+/// The bar and cancel button that stand in for a tab's buttons while its scan
+/// runs. Returns whether cancel was clicked.
+fn progress_row(
+    ui: &mut egui::Ui,
+    tr: &i18n::Tr,
+    label: &str,
+    fraction: Option<f32>,
+    cancelling: bool,
+) -> bool {
+    // Nothing else repaints while the worker runs and the mouse is still.
+    ui.ctx().request_repaint();
+    ui.horizontal_wrapped(|ui| {
+        let bar = egui::ProgressBar::new(fraction.unwrap_or(0.0))
+            .desired_width(ui.available_width().min(220.0))
+            .animate(fraction.is_none())
+            .text(label);
+        ui.add(bar);
+        ui.add_enabled(!cancelling, egui::Button::new(tr.cancel_scan))
+            .clicked()
+    })
+    .inner
+}
+
 /// Parse a group-scan query string: values separated by spaces or commas;
 /// brackets and parentheses are ignored, so a pasted `[ 100  50  12 ]` works.
 /// Float values match a `v…v+1` range (the HUD usually shows only the integer
 /// part, so the exact bits are unknowable); integers match exactly.
-fn parse_group_query(ty: ValueType, text: &str) -> Result<Vec<GroupQuery>, String> {
+fn parse_group_query(tr: &i18n::Tr, ty: ValueType, text: &str) -> Result<Vec<GroupQuery>, String> {
     text.split(|c: char| matches!(c, ',' | '[' | ']' | '(' | ')') || c.is_whitespace())
         .filter(|s| !s.is_empty())
         .map(|tok| {
-            let v = ScanValue::parse(ty, tok).map_err(|e| e.to_string())?;
+            let v = parse_value(tr, ty, tok)?;
             Ok(match v {
                 ScanValue::F32(_) | ScanValue::F64(_) => GroupQuery::Range(v, plus_one(v)),
                 _ => GroupQuery::Exact(v),
@@ -1418,6 +1464,17 @@ mod tests {
             assert_eq!(hint.0, ctx.style().visuals.weak_text_color());
             assert_ne!(hint.0, typed.0);
             assert!((hint.1 - typed.1).abs() < 1.0, "not on the same line");
+
+            // The boxes elsewhere hint the same way.
+            let frame = ctx.run(Default::default(), |ctx| app.process_panel(ctx));
+            let filter = frame.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == app.tr().filter_hint => Some(t),
+                _ => None,
+            });
+            assert_eq!(
+                filter.unwrap().galley.job.sections[0].format.color,
+                ctx.style().visuals.weak_text_color()
+            );
         }
     }
 
@@ -1467,6 +1524,72 @@ mod tests {
         assert_eq!(app.scan.session.as_ref().map(ScanSession::len), Some(1));
     }
 
+    /// Reset while a scan runs did nothing but say it had: the scan put its
+    /// result back.
+    #[test]
+    fn reset_waits_for_a_running_scan() {
+        let ctx = egui::Context::default();
+        let (mut app, _mem) = between_app(&ctx, &[30.4]);
+        app.scan.value_text = "30".into();
+        app.do_first_scan();
+        app.reset_scan();
+        assert_ne!(app.status, app.tr().msg.scan_reset);
+        assert_eq!(finish_scan(&mut app), [BASE]);
+        app.reset_scan();
+        assert_eq!(app.status, app.tr().msg.scan_reset);
+        assert!(app.scan.session.is_none());
+    }
+
+    /// A search runs beside the UI, lists what it found, and leaves the list
+    /// alone when it is cancelled.
+    #[test]
+    fn a_search_runs_in_the_background_and_can_be_cancelled() {
+        fn finish(app: &mut GameGeneApp) {
+            while app.find.job.is_some() {
+                app.poll_find_job();
+                std::thread::yield_now();
+            }
+        }
+        let ctx = egui::Context::default();
+        let mut app = GameGeneApp::with_context(&ctx);
+        app.find.query = "gold".into();
+        app.do_find();
+        assert_eq!(app.status, app.tr().msg.attach_first);
+
+        let mem = Arc::new(MockMemory::new(BASE, 4096));
+        mem.poke(BASE + 8, b"gold: 2135");
+        mem.poke(BASE + 0x100, &text_utf16("gold"));
+        app.source = Some(mem.clone());
+        app.do_find();
+        assert!(
+            app.find.results.is_empty(),
+            "nothing before the job is done"
+        );
+        finish(&mut app);
+        let found: Vec<_> = (app.find.results.iter())
+            .map(|h| (h.addr - BASE, h.encoding))
+            .collect();
+        assert_eq!(found, [(8, "UTF-8"), (0x100, "UTF-16")]);
+        assert!(app.find.results[0].preview.starts_with("gold: 2135"));
+        assert!(app.status.contains("UTF-8 1, UTF-16 1"), "{}", app.status);
+
+        app.find.query = "nowhere".into();
+        app.do_find();
+        app.find.job.as_mut().unwrap().request_cancel();
+        finish(&mut app);
+        assert_eq!(app.status, app.tr().msg.scan_cancelled);
+        assert_eq!(app.find.results.len(), 2);
+
+        // Letting go of the process lets go of the search reading it.
+        app.do_find();
+        app.leave_process();
+        assert!(app.find.job.is_none());
+    }
+
+    fn text_utf16(text: &str) -> Vec<u8> {
+        text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
     /// A pass in flight holds the session, so the filter must wait rather than
     /// read the temporary `None` as "the run is over". Getting this backwards
     /// stopped the filter after a single pass — not enough to remove anything.
@@ -1492,7 +1615,8 @@ mod tests {
 
     #[test]
     fn group_query_ignores_brackets_and_commas() {
-        let qs = parse_group_query(ValueType::I32, "[ 100,   50    12 ]").unwrap();
+        let qs =
+            parse_group_query(Lang::En.strings(), ValueType::I32, "[ 100,   50    12 ]").unwrap();
         assert_eq!(
             qs,
             vec![
@@ -1505,7 +1629,7 @@ mod tests {
 
     #[test]
     fn group_query_floats_become_plus_one_ranges() {
-        let qs = parse_group_query(ValueType::F32, "12 20.5").unwrap();
+        let qs = parse_group_query(Lang::En.strings(), ValueType::F32, "12 20.5").unwrap();
         assert_eq!(
             qs,
             vec![
@@ -1518,6 +1642,6 @@ mod tests {
 
     #[test]
     fn group_query_rejects_junk() {
-        assert!(parse_group_query(ValueType::I32, "100 abc").is_err());
+        assert!(parse_group_query(Lang::En.strings(), ValueType::I32, "100 abc").is_err());
     }
 }

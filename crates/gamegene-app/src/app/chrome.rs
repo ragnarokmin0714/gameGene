@@ -66,17 +66,16 @@ impl GameGeneApp {
                     self.do_next_scan();
                 }
             }
-            Action::ResetScan => {
-                self.scan.session = None;
-                self.scan.mode = ScanMode::Exact;
-                self.scan.value_missing = false;
-                self.status = "Scan reset".into();
-            }
+            Action::ResetScan => self.reset_scan(),
         }
     }
 
     pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.show_settings {
+            // A shortcut can only be changed while its row is on screen. Left
+            // waiting for a key, the next one typed anywhere became the
+            // shortcut, and until then none of the others worked.
+            self.capturing = None;
             return;
         }
         let tr = self.tr();
@@ -143,6 +142,7 @@ impl GameGeneApp {
                     ui.toggle_value(&mut self.types.show, tr.types_view);
                     ui.toggle_value(&mut self.dissect.show, tr.arr_view);
                     ui.toggle_value(&mut self.hex.show, tr.mem_view);
+                    let lang = self.lang;
                     egui::ComboBox::from_id_source("lang")
                         .selected_text(match self.lang {
                             Lang::En => "English",
@@ -154,6 +154,10 @@ impl GameGeneApp {
                             ui.selectable_value(&mut self.lang, Lang::ZhHant, "繁體中文");
                             ui.selectable_value(&mut self.lang, Lang::Ja, "日本語");
                         });
+                    if self.lang != lang {
+                        // The message on screen is in the language just left.
+                        self.status = (self.tr().msg.ready)(BACKEND_NAME);
+                    }
                     egui::ComboBox::from_id_source("theme")
                         .selected_text(match self.theme {
                             ThemeChoice::System => tr.theme_system,

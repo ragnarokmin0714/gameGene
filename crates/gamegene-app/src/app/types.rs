@@ -360,10 +360,15 @@ impl GameGeneApp {
                     game_types,
                     tr.types_game_types
                 ));
-                if !loaded.report.missing.is_empty() {
+                // Said either way: with nothing here, "none missing" and "not
+                // checked" looked the same.
+                let missing = &loaded.report.missing;
+                if missing.is_empty() {
+                    ui.label(egui::RichText::new(format!("{} 0", tr.types_missing)).weak());
+                } else {
                     ui.colored_label(
                         ui.visuals().warn_fg_color,
-                        format!("{} {}", tr.types_missing, loaded.report.missing.join(", ")),
+                        format!("{} {}", tr.types_missing, missing.join(", ")),
                     );
                 }
                 if !loaded.report.failed.is_empty() {

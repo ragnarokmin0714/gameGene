@@ -1,6 +1,6 @@
 //! Traditional Chinese UI strings.
 
-use super::Tr;
+use super::{Msg, Tr};
 
 pub(super) static ZH: Tr = Tr {
     tagline: "單機遊戲記憶體修改器",
@@ -228,7 +228,7 @@ pub(super) static ZH: Tr = Tr {
     prefs_new_value: "新的數值",
     prefs_write: "寫入",
     prefs_not_number: "原本是數字，改完就不是了，遊戲可能會把它重設。",
-    prefs_written: "已寫入。請到遊戲裡確認，可能要換個畫面或重開遊戲才會顯示。",
+    prefs_written: "已寫入。可能要換個畫面或買個東西，遊戲才會顯示。接著請在遊戲裡存檔，否則重開遊戲後會變回原本的數值。",
     prefs_undone: "已還原成原本的數值。",
     prefs_reverted: "遊戲又把它改掉了，現在是：",
     prefs_tip: "在遊戲裡讀檔可能會蓋掉這些數值，請先讀檔再修改。",
@@ -257,4 +257,66 @@ pub(super) static ZH: Tr = Tr {
     m_unchanged: "未改變",
     m_increased: "增加",
     m_decreased: "減少",
+
+    msg: Msg {
+        ready: |os| format!("準備就緒 — {os}"),
+        attach_first: "請先連接遊戲。",
+        attach_failed: |why| format!("連接失敗：{why}。請試試以系統管理員身分執行"),
+        detached: "已中斷連接",
+
+        scan_reset: "掃描已重設",
+        scan_cancelled: "掃描已取消",
+        need_first_scan: "請先做一次首次掃描，再縮小範圍。",
+        not_a_value: |text, ty| format!("「{text}」不是有效的 {ty} 數值"),
+        settle_left: |passes| format!("正在排除浮動的數值…還剩 {passes} 輪"),
+        first_none: "首次掃描：沒有符合的結果，已重設",
+        first_found: |n| format!("首次掃描：{n} 筆符合"),
+        first_stopped: |n| format!("找到 {n} 筆就停止了：這個數值太常見，請換少見一點的"),
+        next_none: "再次掃描：沒有剩下的結果，已重設",
+        next_found: |n| format!("再次掃描：剩下 {n} 筆"),
+        results_near: |lo, hi| format!("結果已限定在 {lo:#X}…{hi:#X}"),
+        group_two: "請至少輸入兩個數值，用空格分開。",
+        group_too_common: "其中有數值太常見，沒辦法找完；請換少見一點的數值。",
+        find_found: |n| format!("搜尋：{n} 筆符合"),
+        find_bad_bytes: "請輸入兩位一組的十六進位，任意位元組用 ??，例如 4A ?? 3C 90",
+
+        added: |addr| format!("已把 {addr:#x} 加入修改表"),
+        cleared: |n| format!("已清空修改表，移除 {n} 個項目"),
+        applied: |label| format!("已套用「{label}」"),
+        no_address: "現在算不出這個項目的位址。",
+        saved: |path| format!("已儲存 {path}"),
+        save_failed: |why| format!("儲存失敗：{why}"),
+        loaded: |path| format!("已載入 {path}"),
+        load_failed: |why| format!("載入失敗：{why}"),
+        not_a_table: "這個檔案不是 GameGene 修改表",
+        newer_table: "這份修改表是用較新的 GameGene 存的",
+
+        ptr_scanning: |addr| format!("正在尋找通往 {addr:#x} 的指標路徑…"),
+        ptr_none: "找不到指標路徑。可以再試一次，或沿用原本的位址。",
+        ptr_cancelled: "指標搜尋已取消",
+        ptr_found: |n| format!("找到 {n} 條指標路徑。重開遊戲後可以再篩選。"),
+        ptr_partial: |n| format!("取消前找到 {n} 條指標路徑"),
+        ptr_limit: "指標太多，沒有全部記下，可能漏掉一些路徑。",
+        ptr_need_address: "請輸入這個數值現在的位址（十六進位）。",
+        ptr_none_left: |before, addr| format!("{before} 條路徑都到不了 {addr:#x} 了"),
+        ptr_left: |left, before, addr| format!("{before} 條路徑中，還有 {left} 條到得了 {addr:#x}"),
+        pinned: |label| format!("已固定「{label}」，重開遊戲後仍然有效"),
+
+        write_failed: |why| format!("寫入失敗：{why}"),
+        wrote: |value, addr| format!("已把 {value} 寫到 {addr:#x}"),
+        byte_restored: |addr, byte| format!("已復原 {addr:#014X} = {byte:02X}"),
+
+        arr_need_address: "請輸入陣列的位址（十六進位）。",
+        arr_found: |bytes, fields| format!("每筆記錄 {bytes} bytes，有 {fields} 個欄位"),
+        arr_not_found: "偵測不到記錄大小。請自己填入間距，再按「套用」。",
+        arr_bad_stride: "間距必須是 4 以上的整數。",
+        fill_no_array: "請先偵測陣列。",
+        fill_whole_only: "遞增只能用在整數欄位。",
+        fill_bad_number: "起始和級距必須是整數。",
+        fill_ready: |n| format!("將寫入 {n} 個數值。確認後按「套用」。"),
+        fill_no_preview: "請先按「預覽」。",
+        fill_done: |n| format!("已寫入 {n} 個數值，按「還原」可以復原。"),
+        fill_undone: |n| format!("已還原 {n} 個數值"),
+        nothing_to_undo: "沒有可以還原的內容。",
+    },
 };

@@ -131,8 +131,9 @@ impl GameGeneApp {
 
     /// Write one byte, remembering what was there for [`hex_undo`].
     fn write_byte(&mut self, addr: u64, byte: u8) {
+        let tr = self.tr();
         let Some(src) = self.source.as_deref() else {
-            self.status = "Attach to a process first.".into();
+            self.status = tr.msg.attach_first.into();
             return;
         };
         let mut before = [0u8; 1];
@@ -146,7 +147,7 @@ impl GameGeneApp {
             }
             // Read-only pages (code, mapped images) reject writes; say so rather
             // than leave the grid looking as though it took.
-            Err(e) => self.status = format!("Write failed: {e}"),
+            Err(e) => self.status = (tr.msg.write_failed)(&mem_reason(tr, &e)),
         }
     }
 
@@ -155,12 +156,13 @@ impl GameGeneApp {
         let Some((addr, byte)) = self.hex.undo.take() else {
             return;
         };
+        let tr = self.tr();
         let Some(src) = self.source.as_deref() else {
             return;
         };
         match src.write(addr, &[byte]) {
-            Ok(()) => self.status = format!("Restored {addr:#014X} = {byte:02X}"),
-            Err(e) => self.status = format!("Undo failed: {e}"),
+            Ok(()) => self.status = (tr.msg.byte_restored)(addr, byte),
+            Err(e) => self.status = (tr.msg.write_failed)(&mem_reason(tr, &e)),
         }
     }
 
@@ -239,9 +241,9 @@ impl GameGeneApp {
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label("0x");
-                    ui.add(
-                        control_edit(&mut self.hex.addr_input, 130.0).hint_text(tr.mem_addr_hint),
-                    );
+                    hinted(ui, &mut self.hex.addr_input, tr.mem_addr_hint, |t| {
+                        control_edit(t, 130.0)
+                    });
                     if ui.button(tr.mem_goto).clicked() {
                         let s = self.hex.addr_input.trim().trim_start_matches("0x");
                         if let Ok(a) = u64::from_str_radix(s, 16) {
@@ -352,10 +354,9 @@ impl GameGeneApp {
                                             );
                                         }
                                     });
-                                ui.add(
-                                    control_edit(&mut self.hex.write_text, 110.0)
-                                        .hint_text(tr.set_hint),
-                                );
+                                hinted(ui, &mut self.hex.write_text, tr.set_hint, |t| {
+                                    control_edit(t, 110.0)
+                                });
                                 if ui.button(tr.mem_write).clicked() {
                                     do_write = Some(sel);
                                 }
@@ -459,19 +460,20 @@ impl GameGeneApp {
     }
 
     fn hex_write_at(&mut self, addr: u64) {
-        let value = match ScanValue::parse(self.hex.write_type, &self.hex.write_text) {
+        let tr = self.tr();
+        let value = match parse_value(tr, self.hex.write_type, &self.hex.write_text) {
             Ok(v) => v,
-            Err(e) => {
-                self.status = e.to_string();
+            Err(why) => {
+                self.status = why;
                 return;
             }
         };
         match self.source.as_deref() {
             Some(src) => match src.write(addr, &value.to_le_bytes()) {
-                Ok(()) => self.status = format!("Wrote {} to {addr:#x}", value.display()),
-                Err(e) => self.status = format!("Write failed: {e}"),
+                Ok(()) => self.status = (tr.msg.wrote)(&value.display(), addr),
+                Err(e) => self.status = (tr.msg.write_failed)(&mem_reason(tr, &e)),
             },
-            None => self.status = "Attach to a process first.".into(),
+            None => self.status = tr.msg.attach_first.into(),
         }
     }
 }

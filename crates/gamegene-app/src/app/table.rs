@@ -35,7 +35,7 @@ impl GameGeneApp {
             frozen: false,
             notes: String::new(),
         });
-        self.status = format!("Added {address:#x} to the table");
+        self.status = (self.tr().msg.added)(address);
     }
 
     /// The array cell-add confirmation. Shown when a cell was clicked; lets the
@@ -121,7 +121,7 @@ impl GameGeneApp {
         if do_clear {
             self.cheats.table.clear();
             self.cheats.confirm_clear = false;
-            self.status = format!("Cleared {count} table entr(y/ies)");
+            self.status = (tr.msg.cleared)(count);
         } else if !open {
             self.cheats.confirm_clear = false;
         }
@@ -300,13 +300,14 @@ impl GameGeneApp {
                             // it is reopened weeks later. Full width, multi-line
                             // capable, and persisted with the entry (the field
                             // was already serialized; this is only the editor).
-                            ui.add(
-                                egui::TextEdit::multiline(&mut entry.notes)
-                                    .desired_rows(1)
-                                    .desired_width(f32::INFINITY)
-                                    .hint_text(tr.notes_hint)
-                                    .font(egui::TextStyle::Small),
-                            );
+                            let notes = egui::TextEdit::multiline(&mut entry.notes)
+                                .desired_rows(1)
+                                .desired_width(f32::INFINITY)
+                                .font(egui::TextStyle::Small);
+                            let inner = ui.add(notes).rect;
+                            if entry.notes.is_empty() {
+                                paint_hint(ui, inner, tr.notes_hint, egui::TextStyle::Small);
+                            }
                         });
                     }
                 });
@@ -331,8 +332,8 @@ impl GameGeneApp {
                         (self.source.as_deref(), self.cheats.table.get_mut(id))
                     {
                         match entry.apply_desired(src) {
-                            Ok(()) => self.status = format!("Applied {}", entry.label),
-                            Err(e) => self.status = format!("Apply failed: {e}"),
+                            Ok(()) => self.status = (tr.msg.applied)(&entry.label),
+                            Err(e) => self.status = (tr.msg.write_failed)(&mem_reason(tr, &e)),
                         }
                     }
                 }
@@ -352,24 +353,24 @@ impl GameGeneApp {
     /// eliminate the lucky ones.
     pub(super) fn pin_entry(&mut self, id: u64) {
         let Some(src) = self.source.as_deref() else {
-            self.status = "Attach to a process first.".into();
+            self.status = self.tr().msg.attach_first.into();
             return;
         };
         let Some(entry) = self.cheats.table.get_mut(id) else {
             return;
         };
         let Some(addr) = entry.locator.resolve(src) else {
-            self.status = "Could not resolve the entry's address.".into();
+            self.status = self.tr().msg.no_address.into();
             return;
         };
         // The sweep is seconds on a large game, so it runs on a worker thread
         // (see PointerJob); the window opens immediately with a progress bar,
         // and `poll_pointer_job` installs the results when it finishes.
         let Some(source) = self.source.clone() else {
-            self.status = "Attach to a process first.".into();
+            self.status = self.tr().msg.attach_first.into();
             return;
         };
-        self.status = format!("Scanning for pointer paths to {addr:#x}…");
+        self.status = (self.tr().msg.ptr_scanning)(addr);
         self.ptr.paths.clear();
         self.ptr.initial = 0;
         self.ptr.partial = false;
@@ -391,31 +392,19 @@ impl GameGeneApp {
         let Some(done) = job.poll() else { return };
         self.ptr.job = None;
 
-        let note = if done.truncated {
-            " (pointer collection hit its limit — results may be incomplete)"
-        } else {
-            ""
-        };
+        let msg = &self.tr().msg;
         self.ptr.partial = done.cancelled;
         self.ptr.initial = done.paths.len();
         self.ptr.paths = done.paths;
-        self.status = if self.ptr.paths.is_empty() {
-            if done.cancelled {
-                "Pointer scan cancelled.".into()
-            } else {
-                format!("No pointer path found (try again or keep the raw address){note}")
-            }
-        } else if done.cancelled {
-            format!(
-                "{} candidate path(s) so far — scan cancelled, results are partial{note}",
-                self.ptr.paths.len()
-            )
-        } else {
-            format!(
-                "{} candidate path(s) — narrow them across restarts{note}",
-                self.ptr.paths.len()
-            )
+        self.status = match (self.ptr.paths.len(), done.cancelled) {
+            (0, true) => msg.ptr_cancelled.into(),
+            (0, false) => msg.ptr_none.into(),
+            (n, true) => (msg.ptr_partial)(n),
+            (n, false) => (msg.ptr_found)(n),
         };
+        if done.truncated {
+            self.status += &format!(" — {}", msg.ptr_limit);
+        }
     }
 
     /// The pointer-path window: candidates for one entry, a revalidation pass
@@ -531,7 +520,7 @@ impl GameGeneApp {
     /// Drop the candidates that no longer reach the value's current address.
     fn revalidate_paths(&mut self) {
         let Some(src) = self.source.as_deref() else {
-            self.status = "Attach to a process first.".into();
+            self.status = self.tr().msg.attach_first.into();
             return;
         };
         let text = self
@@ -541,19 +530,16 @@ impl GameGeneApp {
             .trim_start_matches("0x")
             .trim_start_matches("0X");
         let Ok(target) = u64::from_str_radix(text, 16) else {
-            self.status = "Enter the value's current address in hex.".into();
+            self.status = self.tr().msg.ptr_need_address.into();
             return;
         };
         let before = self.ptr.paths.len();
         self.ptr.paths = revalidate(src, &self.ptr.paths, target);
-        self.status = if self.ptr.paths.is_empty() {
+        let msg = &self.tr().msg;
+        self.status = match self.ptr.paths.len() {
             // Better to say so than to leave a path that has been disproved.
-            format!("No path still reaches {target:#x} — none of the {before} were stable")
-        } else {
-            format!(
-                "{} of {before} path(s) still reach {target:#x}",
-                self.ptr.paths.len()
-            )
+            0 => (msg.ptr_none_left)(before, target),
+            left => (msg.ptr_left)(left, before, target),
         };
     }
 
@@ -563,9 +549,10 @@ impl GameGeneApp {
         let Some(path) = self.ptr.paths.get(i).cloned() else {
             return;
         };
+        let tr = self.tr();
         if let Some(entry) = self.cheats.table.get_mut(id) {
             entry.locator = path;
-            self.status = format!("Pinned {} — now survives restart", entry.label);
+            self.status = (tr.msg.pinned)(&entry.label);
         }
         self.ptr.show = false;
     }
@@ -591,10 +578,11 @@ impl GameGeneApp {
             // Stamp the current app version so the file records who wrote it,
             // even if this table was loaded from an older build.
             self.cheats.table.app_version = env!("CARGO_PKG_VERSION").to_owned();
-            match self.cheats.table.save(&path) {
-                Ok(()) => self.status = format!("Saved {}", path.display()),
-                Err(e) => self.status = format!("Save failed: {e}"),
-            }
+            let tr = self.tr();
+            self.status = match self.cheats.table.save(&path) {
+                Ok(()) => (tr.msg.saved)(&path.display().to_string()),
+                Err(e) => (tr.msg.save_failed)(&table_reason(tr, &e)),
+            };
         }
     }
 
@@ -608,7 +596,10 @@ impl GameGeneApp {
         {
             match CheatTable::load(&path) {
                 Ok(t) => self.offer_table(t, path.display().to_string()),
-                Err(e) => self.status = format!("Load failed: {e}"),
+                Err(e) => {
+                    let tr = self.tr();
+                    self.status = (tr.msg.load_failed)(&table_reason(tr, &e));
+                }
             }
         }
     }
@@ -638,7 +629,7 @@ impl GameGeneApp {
             job.request_cancel();
         }
         self.ptr = PointerPanel::default();
-        self.status = format!("Loaded {from}");
+        self.status = (self.tr().msg.loaded)(from);
         if thawed > 0 {
             self.status += &format!(" — {}{thawed}", self.tr().thawed_on_load);
         }
@@ -670,12 +661,14 @@ fn value_box(
     let refused = parse(entry.value_type, &text).is_err();
     let mut edit = egui::TextEdit::singleline(&mut text)
         .id_source(("set-value", entry.id))
-        .desired_width(90.0)
-        .hint_text(hint);
+        .desired_width(90.0);
     if refused {
         edit = edit.text_color(ui.visuals().error_fg_color);
     }
     let resp = ui.add(edit);
+    if text.is_empty() {
+        paint_hint(ui, resp.rect, hint, egui::TextStyle::Body);
+    }
     if resp.has_focus() {
         editing.insert(entry.id, text);
     } else if was_editing && !ui.input(|i| i.key_pressed(Key::Escape)) {

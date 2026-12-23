@@ -16,3 +16,11 @@ pub mod settings;
 pub mod theme;
 
 pub use app::GameGeneApp;
+
+/// The size the window opens with, in points.
+pub const DEFAULT_WINDOW: [f32; 2] = [1000.0, 680.0];
+
+/// The smallest the window can be made: below this the scan panel, which gets
+/// what the two side panels leave, has no room for a row of results. It is half
+/// of a 1920-wide screen, so the window can sit beside the game.
+pub const MIN_WINDOW: [f32; 2] = [960.0, 520.0];
