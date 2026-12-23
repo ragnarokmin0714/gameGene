@@ -33,6 +33,7 @@ pub(super) static JA: Tr = Tr {
     ty: "型",
     scan: "スキャン",
     value_hint: "値",
+    need_value: "赤枠の欄に数値を入力してから、もう一度スキャンしてください。",
     first_scan: "初回スキャン",
     next_scan: "再スキャン",
     settle: "変動を除外",

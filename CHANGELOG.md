@@ -189,6 +189,13 @@ breaking changes).
   what had been compared by then; now whatever was not compared stays.
 - **The results filter no longer freezes the window** on a huge candidate list.
   It looked at every candidate again for each frame.
+- **A *Between* scan with the second box empty no longer leaves a number behind.**
+  It has always searched up to one more than the first box, but wrote that number
+  into the second one, where it stayed: after 30…31, typing 50 in the first box
+  searched 31…50. The box now shows it in grey and stays empty, so it follows the
+  first box at every scan. With the *first* box empty nothing is scanned, as
+  before; now the box is marked red and the message is in your language, for the
+  other comparisons with a value too.
 - **A second scan could drop the very address you were looking for.** Next scan
   re-reads nearby candidates in blocks of up to 64 KB, and `ReadProcessMemory`
   fails a whole request when any page in it is unmapped. A block that crossed

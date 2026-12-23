@@ -33,6 +33,7 @@ pub(super) static ZH: Tr = Tr {
     ty: "型別",
     scan: "掃描",
     value_hint: "數值",
+    need_value: "請先在標紅的欄位填入數字，再掃描。",
     first_scan: "首次掃描",
     next_scan: "再次掃描",
     settle: "排除浮動",

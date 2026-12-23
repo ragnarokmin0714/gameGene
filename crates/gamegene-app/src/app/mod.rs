@@ -210,6 +210,9 @@ struct ScanPanel {
     mode: ScanMode,
     value_text: String,
     value2_text: String,
+    /// A scan was asked for with nothing in the value box, which stays marked
+    /// until something is typed there.
+    value_missing: bool,
     session: Option<ScanSession>,
     /// A scan running on a background thread, if any. While set, the scan
     /// controls show a progress bar and a cancel button instead.
@@ -295,6 +298,7 @@ impl Default for ScanPanel {
             mode: ScanMode::Exact,
             value_text: String::new(),
             value2_text: String::new(),
+            value_missing: false,
             session: None,
             job: None,
             settle_left: 0,
@@ -662,6 +666,34 @@ fn control_edit(text: &mut String, width: f32) -> egui::TextEdit<'_> {
         .desired_width(width)
         .vertical_align(egui::Align::Center)
         .min_size(egui::vec2(0.0, theme::CONTROL_HEIGHT))
+}
+
+/// A [`control_edit`] for a value, which says in grey what belongs in it while it
+/// is empty, and gets a red frame then if a scan was refused for it (`missing`).
+///
+/// The hint is painted here because egui's `hint_text` takes the theme's text
+/// colour where a theme sets one, which makes the hint look typed, and sits at
+/// the top of a box this tall.
+fn hinted_edit(ui: &mut egui::Ui, text: &mut String, hint: &str, missing: bool) {
+    let margin = egui::vec2(4.0, 2.0);
+    // The rectangle that comes back is the text's, inside the margin.
+    let inner = ui.add(control_edit(text, 120.0).margin(margin)).rect;
+    if text.is_empty() {
+        ui.painter().with_clip_rect(inner).text(
+            inner.left_center(),
+            egui::Align2::LEFT_CENTER,
+            hint,
+            egui::TextStyle::Body.resolve(ui.style()),
+            ui.visuals().weak_text_color(),
+        );
+    }
+    if missing && text.trim().is_empty() {
+        ui.painter().rect_stroke(
+            inner.expand2(margin),
+            ui.visuals().widgets.inactive.rounding,
+            egui::Stroke::new(1.5_f32, ui.visuals().error_fg_color),
+        );
+    }
 }
 
 /// A label vertically centred to the control height. A bare `ui.label` in a row

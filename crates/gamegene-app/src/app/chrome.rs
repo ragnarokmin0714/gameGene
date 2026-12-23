@@ -69,6 +69,7 @@ impl GameGeneApp {
             Action::ResetScan => {
                 self.scan.session = None;
                 self.scan.mode = ScanMode::Exact;
+                self.scan.value_missing = false;
                 self.status = "Scan reset".into();
             }
         }

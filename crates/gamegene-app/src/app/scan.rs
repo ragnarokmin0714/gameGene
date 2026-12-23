@@ -11,10 +11,14 @@ impl GameGeneApp {
             ScanMode::Exact => Compare::Exact(parse(&self.scan.value_text)?),
             ScanMode::GreaterThan => Compare::GreaterThan(parse(&self.scan.value_text)?),
             ScanMode::LessThan => Compare::LessThan(parse(&self.scan.value_text)?),
-            ScanMode::Between => Compare::Between(
-                parse(&self.scan.value_text)?,
-                parse(&self.scan.value2_text)?,
-            ),
+            ScanMode::Between => {
+                let lo = parse(&self.scan.value_text)?;
+                let hi = match self.scan.value2_text.trim() {
+                    "" => plus_one(lo),
+                    text => parse(text)?,
+                };
+                Compare::Between(lo, hi)
+            }
             ScanMode::Unknown => Compare::Unknown,
             ScanMode::Changed => Compare::Changed,
             ScanMode::Unchanged => Compare::Unchanged,
@@ -23,33 +27,46 @@ impl GameGeneApp {
         })
     }
 
-    /// Tidy up "between" inputs before scanning: fill a missing upper bound with
-    /// lower+1, and swap the two if they are the wrong way round.
-    fn normalize_between_inputs(&mut self) {
+    /// The comparison to scan with, or `None` after saying what is wrong with
+    /// the inputs.
+    fn compare_or_explain(&mut self) -> Option<Compare> {
+        self.order_between_inputs();
+        self.scan.value_missing =
+            self.scan.mode.needs_value() && self.scan.value_text.trim().is_empty();
+        if self.scan.value_missing {
+            self.status = self.tr().need_value.into();
+            return None;
+        }
+        self.build_compare().map_err(|e| self.status = e).ok()
+    }
+
+    /// Swap the two "between" inputs if they are the wrong way round, so
+    /// "28…11" becomes "11…28".
+    fn order_between_inputs(&mut self) {
         if self.scan.mode != ScanMode::Between {
             return;
         }
-        let ty = self.scan.value_type;
-        let is_float = matches!(ty, ValueType::F32 | ValueType::F64);
-
-        // Fill an empty upper bound with lower + 1 so "11…" becomes "11…12".
-        if self.scan.value2_text.trim().is_empty() {
-            if let Ok(v) = ScanValue::parse(ty, self.scan.value_text.trim()) {
-                self.scan.value2_text = if is_float {
-                    format!("{}", v.as_f64() + 1.0)
-                } else {
-                    format!("{}", v.as_f64() as i64 + 1)
-                };
-            }
-        }
-        // Swap if reversed so "28…11" becomes "11…28".
-        if let (Ok(a), Ok(b)) = (
-            ScanValue::parse(ty, self.scan.value_text.trim()),
-            ScanValue::parse(ty, self.scan.value2_text.trim()),
-        ) {
+        let parse = |t: &str| ScanValue::parse(self.scan.value_type, t);
+        if let (Ok(a), Ok(b)) = (parse(&self.scan.value_text), parse(&self.scan.value2_text)) {
             if a.as_f64() > b.as_f64() {
                 std::mem::swap(&mut self.scan.value_text, &mut self.scan.value2_text);
             }
+        }
+    }
+
+    /// What the empty upper "between" box shows in grey: the bound the scan
+    /// uses if it stays empty.
+    ///
+    /// Shown, never filled in. A bound written into the box is still there when
+    /// the lower one is retyped for the next scan: 30…31 became 50…31, was put
+    /// in order, and searched 31…50.
+    fn upper_hint(&self) -> String {
+        match ScanValue::parse(self.scan.value_type, &self.scan.value_text) {
+            Ok(lo) => {
+                let hi = plus_one(lo).display();
+                hi.strip_suffix(".0").unwrap_or(&hi).to_owned()
+            }
+            Err(_) => self.tr().value_hint.to_owned(),
         }
     }
 
@@ -57,17 +74,12 @@ impl GameGeneApp {
         if self.scan.job.is_some() {
             return; // a scan is already running
         }
-        self.normalize_between_inputs();
         let Some(src) = self.source.clone() else {
             self.status = "Attach to a process first.".into();
             return;
         };
-        let compare = match self.build_compare() {
-            Ok(c) => c,
-            Err(e) => {
-                self.status = e;
-                return;
-            }
+        let Some(compare) = self.compare_or_explain() else {
+            return;
         };
         // Relative predicates need a previous scan; reject before spawning so
         // the error shows immediately rather than after a thread round-trip.
@@ -86,13 +98,8 @@ impl GameGeneApp {
         if self.scan.job.is_some() {
             return;
         }
-        self.normalize_between_inputs();
-        let compare = match self.build_compare() {
-            Ok(c) => c,
-            Err(e) => {
-                self.status = e;
-                return;
-            }
+        let Some(compare) = self.compare_or_explain() else {
+            return;
         };
         self.narrow_with(compare);
     }
@@ -616,13 +623,18 @@ impl GameGeneApp {
 
             ui.horizontal(|ui| {
                 if self.scan.mode.needs_value() {
-                    ui.add(control_edit(&mut self.scan.value_text, 120.0).hint_text(tr.value_hint));
+                    hinted_edit(
+                        ui,
+                        &mut self.scan.value_text,
+                        tr.value_hint,
+                        self.scan.value_missing,
+                    );
+                    self.scan.value_missing &= self.scan.value_text.trim().is_empty();
                 }
                 if self.scan.mode.needs_two() {
+                    let hint = self.upper_hint();
                     ui.label("…");
-                    ui.add(
-                        control_edit(&mut self.scan.value2_text, 120.0).hint_text(tr.value_hint),
-                    );
+                    hinted_edit(ui, &mut self.scan.value2_text, &hint, false);
                 }
             });
 
@@ -669,6 +681,7 @@ impl GameGeneApp {
                     if ui.button(tr.reset).clicked() {
                         self.scan.session = None;
                         self.scan.mode = ScanMode::Exact;
+                        self.scan.value_missing = false;
                         self.scan.settle_left = 0;
                         self.scan.settle_next = None;
                         self.status = "Scan reset".into();
@@ -1178,6 +1191,23 @@ fn compare_valid_for_first(c: Compare) -> Result<(), String> {
     }
 }
 
+/// The upper bound that goes with a lower one typed alone: a game that shows 30
+/// often holds 30.4. An integer stops at the largest its type can hold.
+fn plus_one(v: ScanValue) -> ScanValue {
+    match v {
+        ScanValue::I8(n) => ScanValue::I8(n.saturating_add(1)),
+        ScanValue::I16(n) => ScanValue::I16(n.saturating_add(1)),
+        ScanValue::I32(n) => ScanValue::I32(n.saturating_add(1)),
+        ScanValue::I64(n) => ScanValue::I64(n.saturating_add(1)),
+        ScanValue::U8(n) => ScanValue::U8(n.saturating_add(1)),
+        ScanValue::U16(n) => ScanValue::U16(n.saturating_add(1)),
+        ScanValue::U32(n) => ScanValue::U32(n.saturating_add(1)),
+        ScanValue::U64(n) => ScanValue::U64(n.saturating_add(1)),
+        ScanValue::F32(f) => ScanValue::F32(f + 1.0),
+        ScanValue::F64(f) => ScanValue::F64(f + 1.0),
+    }
+}
+
 /// Parse a group-scan query string: values separated by spaces or commas;
 /// brackets and parentheses are ignored, so a pasted `[ 100  50  12 ]` works.
 /// Float values match a `v…v+1` range (the HUD usually shows only the integer
@@ -1188,8 +1218,7 @@ fn parse_group_query(ty: ValueType, text: &str) -> Result<Vec<GroupQuery>, Strin
         .map(|tok| {
             let v = ScanValue::parse(ty, tok).map_err(|e| e.to_string())?;
             Ok(match v {
-                ScanValue::F32(f) => GroupQuery::Range(v, ScanValue::F32(f + 1.0)),
-                ScanValue::F64(f) => GroupQuery::Range(v, ScanValue::F64(f + 1.0)),
+                ScanValue::F32(_) | ScanValue::F64(_) => GroupQuery::Range(v, plus_one(v)),
                 _ => GroupQuery::Exact(v),
             })
         })
@@ -1235,6 +1264,201 @@ fn group_offsets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::epaint::Shape;
+    use gamegene_core::mock::MockMemory;
+
+    const BASE: u64 = 0x10_000;
+
+    /// An app attached to memory that holds these floats, set to scan for one
+    /// between two bounds.
+    fn between_app(ctx: &egui::Context, floats: &[f32]) -> (GameGeneApp, Arc<MockMemory>) {
+        let mem = Arc::new(MockMemory::new(BASE, 4096));
+        for (i, f) in floats.iter().enumerate() {
+            mem.poke(BASE + 4 * i as u64, &f.to_le_bytes());
+        }
+        let mut app = GameGeneApp::with_context(ctx);
+        app.attached(mem.clone(), 1, "game.exe".into());
+        app.scan.value_type = ValueType::F32;
+        app.scan.mode = ScanMode::Between;
+        (app, mem)
+    }
+
+    fn finish_scan(app: &mut GameGeneApp) -> Vec<u64> {
+        assert!(app.scan.job.is_some(), "no scan started: {}", app.status);
+        for _ in 0..1000 {
+            app.poll_scan_job();
+            if app.scan.job.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        app.shown_results(ResultFilter::default()).0.to_vec()
+    }
+
+    /// Draw the scan panel; returns its texts, and whether a frame is drawn in
+    /// the error colour.
+    fn draw(ctx: &egui::Context, app: &mut GameGeneApp) -> (Vec<String>, bool) {
+        fn walk(shape: &Shape, red: egui::Color32, out: &mut (Vec<String>, bool)) {
+            match shape {
+                Shape::Text(t) => out.0.push(t.galley.text().to_owned()),
+                Shape::Rect(r) => out.1 |= r.stroke.color == red && r.stroke.width > 0.0,
+                Shape::Vec(shapes) => shapes.iter().for_each(|s| walk(s, red, out)),
+                _ => {}
+            }
+        }
+        let mut out = (Vec::new(), false);
+        for _ in 0..2 {
+            let frame = ctx.run(Default::default(), |ctx| app.scan_panel(ctx));
+            let red = ctx.style().visuals.error_fg_color;
+            out = (Vec::new(), false);
+            frame
+                .shapes
+                .iter()
+                .for_each(|s| walk(&s.shape, red, &mut out));
+        }
+        out
+    }
+
+    /// The bound used for an empty upper box must not outlive the scan: once
+    /// written into the box, 30…31 turned into 31…50 when the value went to 50
+    /// and only the lower box was retyped.
+    #[test]
+    fn an_empty_upper_bound_follows_the_lower_one_at_every_scan() {
+        let ctx = egui::Context::default();
+        let (mut app, mem) = between_app(&ctx, &[30.4, 30.9, 29.9, 31.5]);
+
+        app.scan.value_text = "30".into();
+        app.do_first_scan();
+        assert_eq!(finish_scan(&mut app), [BASE, BASE + 4]);
+        assert_eq!(app.scan.value2_text, "");
+
+        // The wanted value goes to 50; the other one lands inside 31…50.
+        mem.poke(BASE, &50.2f32.to_le_bytes());
+        mem.poke(BASE + 4, &40f32.to_le_bytes());
+        app.scan.value_text = "50".into();
+        app.do_next_scan();
+        assert_eq!(finish_scan(&mut app), [BASE]);
+        assert_eq!(
+            (&app.scan.value_text[..], &app.scan.value2_text[..]),
+            ("50", "")
+        );
+    }
+
+    #[test]
+    fn the_empty_upper_box_shows_the_bound_it_stands_for() {
+        let ctx = egui::Context::default();
+        let (mut app, _mem) = between_app(&ctx, &[]);
+        for (ty, lower, shown) in [
+            (ValueType::F32, "30", "31"),
+            (ValueType::F32, "30.1", "31.1"),
+            (ValueType::F64, " -0.5 ", "0.5"),
+            (ValueType::I32, "100", "101"),
+            // One more is not an Int8: the box stands for the largest there is.
+            (ValueType::I8, "127", "127"),
+            // Past 2^53, where a detour through f64 would round.
+            (
+                ValueType::U64,
+                "18446744073709551613",
+                "18446744073709551614",
+            ),
+        ] {
+            app.scan.value_type = ty;
+            app.scan.value_text = lower.into();
+            assert_eq!(app.upper_hint(), shown, "{lower} as {}", ty.label());
+            let (texts, _) = draw(&ctx, &mut app);
+            assert!(texts.iter().any(|t| t == shown), "{shown} not in {texts:?}");
+            // What is shown is what is searched.
+            let hi = ScanValue::parse(ty, shown).unwrap();
+            assert!(matches!(app.build_compare(), Ok(Compare::Between(_, h)) if h == hi));
+        }
+        for no_number in ["", "3o"] {
+            app.scan.value_text = no_number.into();
+            assert_eq!(app.upper_hint(), app.tr().value_hint);
+        }
+    }
+
+    /// Themes that set one colour for all text painted egui's own hint in it too,
+    /// so the bound looked typed.
+    #[test]
+    fn the_hint_does_not_look_typed_in_any_theme() {
+        for theme in [
+            ThemeChoice::Light,
+            ThemeChoice::Dark,
+            ThemeChoice::Warm,
+            ThemeChoice::WarmDark,
+        ] {
+            let ctx = egui::Context::default();
+            let (skin, dark) = theme.resolve(false);
+            theme::apply(&ctx, skin, dark);
+            let (mut app, _mem) = between_app(&ctx, &[]);
+            app.scan.value_text = "30".into();
+            let mut color = HashMap::new();
+            for _ in 0..2 {
+                let frame = ctx.run(Default::default(), |ctx| app.scan_panel(ctx));
+                for s in frame.shapes {
+                    if let Shape::Text(t) = s.shape {
+                        let own = t.galley.job.sections[0].format.color;
+                        let shown = if own == egui::Color32::PLACEHOLDER {
+                            t.fallback_color
+                        } else {
+                            own
+                        };
+                        color.insert(t.galley.text().to_owned(), (shown, t.pos.y));
+                    }
+                }
+            }
+            let (typed, hint) = (color["30"], color["31"]);
+            assert_eq!(hint.0, ctx.style().visuals.weak_text_color());
+            assert_ne!(hint.0, typed.0);
+            assert!((hint.1 - typed.1).abs() < 1.0, "not on the same line");
+        }
+    }
+
+    #[test]
+    fn bounds_typed_the_wrong_way_round_are_put_in_order() {
+        let ctx = egui::Context::default();
+        let (mut app, _mem) = between_app(&ctx, &[30.4, 60.0]);
+        app.scan.value_text = "50".into();
+        app.scan.value2_text = "30".into();
+        app.do_first_scan();
+        assert_eq!(finish_scan(&mut app), [BASE]);
+        assert_eq!(
+            (&app.scan.value_text[..], &app.scan.value2_text[..]),
+            ("30", "50")
+        );
+    }
+
+    /// No guess for the first box: the scan does not start, the box is marked,
+    /// and typing in it takes the mark away.
+    #[test]
+    fn an_empty_first_box_is_marked_and_nothing_is_scanned() {
+        let ctx = egui::Context::default();
+        let (mut app, _mem) = between_app(&ctx, &[30.4]);
+        app.scan.value2_text = "31".into();
+        assert!(!draw(&ctx, &mut app).1, "nothing was asked for yet");
+
+        app.do_first_scan();
+        assert!(app.scan.job.is_none());
+        assert_eq!(app.status, app.tr().need_value);
+        assert_eq!(app.scan.value2_text, "31");
+        assert!(draw(&ctx, &mut app).1);
+
+        app.scan.value_text = "30".into();
+        assert!(!draw(&ctx, &mut app).1);
+        app.scan.value_text.clear();
+        assert!(!draw(&ctx, &mut app).1, "the mark is for a refused scan");
+
+        app.scan.value_text = "30".into();
+        app.do_first_scan();
+        assert_eq!(finish_scan(&mut app), [BASE]);
+
+        // The same with candidates to narrow: they are all kept.
+        app.scan.value_text = " ".into();
+        app.do_next_scan();
+        assert!(app.scan.job.is_none());
+        assert!(draw(&ctx, &mut app).1);
+        assert_eq!(app.scan.session.as_ref().map(ScanSession::len), Some(1));
+    }
 
     /// A pass in flight holds the session, so the filter must wait rather than
     /// read the temporary `None` as "the run is over". Getting this backwards

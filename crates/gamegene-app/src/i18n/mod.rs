@@ -64,6 +64,8 @@ pub struct Tr {
     pub ty: &'static str,
     pub scan: &'static str,
     pub value_hint: &'static str,
+    /// A scan was started with the value box, now marked red, still empty.
+    pub need_value: &'static str,
     pub first_scan: &'static str,
     pub next_scan: &'static str,
     pub settle: &'static str,

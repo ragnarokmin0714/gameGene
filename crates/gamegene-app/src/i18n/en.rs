@@ -33,6 +33,7 @@ pub(super) static EN: Tr = Tr {
     ty: "Type",
     scan: "Scan",
     value_hint: "value",
+    need_value: "Type a number in the box marked red, then scan again.",
     first_scan: "First scan",
     next_scan: "Next scan",
     settle: "Drop moving",
