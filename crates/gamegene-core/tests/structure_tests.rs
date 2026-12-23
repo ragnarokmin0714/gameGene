@@ -31,6 +31,48 @@ fn detects_the_record_size() {
     assert_eq!(stride, Some(32));
 }
 
+/// Real records hold values that differ from one to the next. Two records or
+/// thirteen apart, the layout lines up just as well as one apart, and which of
+/// those repeats best is luck.
+#[test]
+fn varied_values_do_not_turn_into_a_multiple_of_the_stride() {
+    // One letter per 4-byte field: a running id, a small number, tens, any
+    // bits at all, the same everywhere, zero.
+    for layout in [
+        "ist0",
+        "istcr0",
+        "cc0srtsrci",
+        "cci0ssstttrr0c0cstsrrrrsst0i0scr",
+    ] {
+        for seed in 1..=8u32 {
+            let mut x = seed.wrapping_mul(0x9E37_79B9);
+            let mut random = |max: u32| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                x % max
+            };
+            let stride = layout.len() * 4;
+            let mut buf = Vec::new();
+            for id in 0..8192 / stride as u32 {
+                for field in layout.chars() {
+                    let value = match field {
+                        'i' => 941 + id,
+                        's' => 1 + random(60),
+                        't' => 10 * (1 + random(90)),
+                        'r' => random(u32::MAX),
+                        'c' => 0x2A6F_1C40,
+                        _ => 0,
+                    };
+                    buf.extend_from_slice(&value.to_le_bytes());
+                }
+            }
+            let found = detect_stride_in(&buf, StrideOptions::default());
+            assert_eq!(found, Some(stride), "{layout}, seed {seed}");
+        }
+    }
+}
+
 #[test]
 fn detects_a_different_stride() {
     let buf = synthetic_array(48, 30);

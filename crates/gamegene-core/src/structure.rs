@@ -7,10 +7,11 @@
 //! Stride detection is a **heuristic**: it treats the memory window as a signal
 //! and looks for its period. For a repeating struct, bytes at a distance equal
 //! to the record size line up (constant tags, padding, aligned fields), so the
-//! byte-equality ratio at that shift is a sharp local peak. We pick the shift
-//! whose peak stands out most from its neighbours — an off-by-one shift breaks
-//! the alignment, so the true period is peaky while multiples are not. This is
-//! a starting guess, not ground truth; the stride is always user-adjustable.
+//! byte-equality ratio at that shift is a sharp local peak, while an off-by-one
+//! shift breaks the alignment. Every multiple of the record size lines up just
+//! as well, so of the shifts that explain the sharpest peak the shortest is the
+//! record. This is a starting guess, not ground truth; the stride is always
+//! user-adjustable.
 
 use crate::process::{read_prefix, MemorySource};
 use crate::value::ValueType;
@@ -41,6 +42,12 @@ impl Default for StrideOptions {
 /// below these the memory doesn't look convincingly periodic.
 const MIN_PEAK: f64 = 0.03;
 const MIN_RATIO: f64 = 0.12;
+
+/// How much of the sharpest peak a divisor of its shift must reach to be the
+/// record size instead. Chance moves the peaks of a record and its multiples
+/// apart by a few percent; fields that merely resemble each other inside one
+/// record stay well below.
+const SAME_PEAK: f64 = 0.9;
 
 /// One field within a record.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,21 +89,13 @@ pub fn detect_stride_in(buf: &[u8], opts: StrideOptions) -> Option<usize> {
 
     // Precompute ratios up to hi+1 so each candidate has both neighbours.
     let ratios: Vec<f64> = (0..=hi + 1).map(|s| repeat_ratio(buf, s)).collect();
+    let peak = |s: usize| ratios[s] - 0.5 * (ratios[s - 1] + ratios[s + 1]);
 
-    let mut best: Option<(f64, f64, usize)> = None; // (peak, ratio, stride)
-    for s in opts.min_stride..=hi {
-        let peak = ratios[s] - 0.5 * (ratios[s - 1] + ratios[s + 1]);
-        if peak <= 0.0 {
-            continue;
-        }
-        // Strictly-greater keeps the smallest stride on ties (ascending scan).
-        if best.is_none_or(|(bp, _, _)| peak > bp + 1e-9) {
-            best = Some((peak, ratios[s], s));
-        }
+    let best = (opts.min_stride..=hi).max_by(|&a, &b| peak(a).total_cmp(&peak(b)))?;
+    if peak(best) < MIN_PEAK || ratios[best] < MIN_RATIO {
+        return None;
     }
-
-    best.filter(|&(peak, ratio, _)| peak >= MIN_PEAK && ratio >= MIN_RATIO)
-        .map(|(_, _, s)| s)
+    (opts.min_stride..=best).find(|&s| best % s == 0 && peak(s) >= SAME_PEAK * peak(best))
 }
 
 /// Do the `records` 4-byte words at this record offset look like floats?

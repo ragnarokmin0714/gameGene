@@ -161,6 +161,10 @@ breaking changes).
   exception with no debugger left to handle it. If no thread can be watched, the
   window now says why. It also watches the *attached* process: it used whichever
   row was highlighted in the list.
+- **The array window detected a multiple of the record size.** Records two or
+  thirteen apart line up as well as neighbours do, and whichever repeated best
+  by luck was taken: 16-byte records came out as 48 or 208. Of the sizes that
+  fit equally well it now takes the smallest.
 - **Freezing goes on while GameGene is minimised.** It ran with the drawing of
   the window, which stops when there is no window to draw, so a frozen value
   thawed the moment you went back to a full-screen game. It has its own thread
