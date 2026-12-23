@@ -7,9 +7,12 @@
 //! NOTE: this module only compiles on Windows and is not exercised by the
 //! Linux CI here — verify it on the target machine.
 
+use super::module_cache::ModuleCache;
 use super::ProcessInfo;
 use gamegene_core::{MemError, MemoryRegion, MemorySource, ModuleInfo};
 use std::ffi::c_void;
+use std::sync::Mutex;
+use std::time::Instant;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
@@ -58,7 +61,12 @@ pub fn list_processes() -> Vec<ProcessInfo> {
     out
 }
 
+/// The process whose window is in front.
+///
+/// Called every frame, so its name is looked up only when another window or
+/// process comes to the front: finding it walks every process there is.
 pub fn foreground_process() -> Option<ProcessInfo> {
+    static LAST: Mutex<Option<(isize, ProcessInfo)>> = Mutex::new(None);
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -70,12 +78,19 @@ pub fn foreground_process() -> Option<ProcessInfo> {
         if pid == 0 {
             return None;
         }
-        let name = list_processes()
-            .into_iter()
-            .find(|p| p.pid == pid)
-            .map(|p| p.name)
-            .unwrap_or_default();
-        Some(ProcessInfo { pid, name })
+        let window = hwnd.0 as isize;
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((w, p)) = last.as_ref() {
+            if *w == window && p.pid == pid {
+                return Some(p.clone());
+            }
+        }
+        let found = list_processes().into_iter().find(|p| p.pid == pid);
+        *last = found.clone().map(|p| (window, p));
+        found.or(Some(ProcessInfo {
+            pid,
+            name: String::new(),
+        }))
     }
 }
 
@@ -92,12 +107,17 @@ pub fn attach(pid: u32) -> Result<Box<dyn MemorySource>, MemError> {
             addr: 0,
             reason: format!("OpenProcess failed: {e}"),
         })?;
-    Ok(Box::new(WindowsProcess { pid, handle }))
+    Ok(Box::new(WindowsProcess {
+        pid,
+        handle,
+        kept_modules: ModuleCache::default(),
+    }))
 }
 
 struct WindowsProcess {
     pid: u32,
     handle: HANDLE,
+    kept_modules: ModuleCache,
 }
 
 // A process handle is just a kernel object reference; Win32 memory APIs are
@@ -199,28 +219,11 @@ impl MemorySource for WindowsProcess {
     }
 
     fn module_base(&self, name: &str) -> Option<u64> {
-        unsafe {
-            let snapshot =
-                CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, self.pid).ok()?;
-            let mut entry = MODULEENTRY32W {
-                dwSize: std::mem::size_of::<MODULEENTRY32W>() as u32,
-                ..Default::default()
-            };
-            let mut found = None;
-            if Module32FirstW(snapshot, &mut entry).is_ok() {
-                loop {
-                    if wide_to_string(&entry.szModule).eq_ignore_ascii_case(name) {
-                        found = Some(entry.modBaseAddr as u64);
-                        break;
-                    }
-                    if Module32NextW(snapshot, &mut entry).is_err() {
-                        break;
-                    }
-                }
-            }
-            let _ = CloseHandle(snapshot);
-            found
-        }
+        self.kept_modules.base(
+            Instant::now(),
+            || self.modules(),
+            |m| m.name.eq_ignore_ascii_case(name),
+        )
     }
 
     fn modules(&self) -> Vec<ModuleInfo> {

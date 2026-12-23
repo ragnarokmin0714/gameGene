@@ -5,12 +5,14 @@
 //! backend exists mainly so the whole engine can be tested against a real OS on
 //! a Linux dev box — the shipping target is Windows.
 
+use super::module_cache::ModuleCache;
 use super::ProcessInfo;
 use gamegene_core::{MemError, MemoryRegion, MemorySource, ModuleInfo};
 use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
+use std::time::Instant;
 
 pub fn list_processes() -> Vec<ProcessInfo> {
     let mut out = Vec::new();
@@ -40,6 +42,7 @@ pub fn attach(pid: u32) -> Result<Box<dyn MemorySource>, MemError> {
 struct LinuxProcess {
     pid: u32,
     mem: fs::File,
+    kept_modules: ModuleCache,
 }
 
 impl LinuxProcess {
@@ -51,7 +54,11 @@ impl LinuxProcess {
             // Fall back to read-only if we lack write permission; scanning
             // still works, only edits will fail with a clear error later.
             .or_else(|_| fs::File::open(format!("/proc/{pid}/mem")))?;
-        Ok(LinuxProcess { pid, mem })
+        Ok(LinuxProcess {
+            pid,
+            mem,
+            kept_modules: ModuleCache::default(),
+        })
     }
 }
 
@@ -80,15 +87,8 @@ impl MemorySource for LinuxProcess {
     }
 
     fn module_base(&self, name: &str) -> Option<u64> {
-        let maps = fs::read_to_string(format!("/proc/{}/maps", self.pid)).ok()?;
-        for line in maps.lines() {
-            let path = maps_path(line);
-            if Path::new(path).file_name().and_then(|n| n.to_str()) == Some(name) {
-                let start = line.split('-').next()?;
-                return u64::from_str_radix(start, 16).ok();
-            }
-        }
-        None
+        self.kept_modules
+            .base(Instant::now(), || self.modules(), |m| m.name == name)
     }
 
     fn modules(&self) -> Vec<ModuleInfo> {
@@ -115,7 +115,7 @@ impl MemorySource for LinuxProcess {
             entry.0 = entry.0.min(start);
             entry.1 = entry.1.max(end);
         }
-        by_path
+        let mut modules: Vec<_> = by_path
             .into_iter()
             .map(|(path, (base, end))| ModuleInfo {
                 name: Path::new(&path)
@@ -127,7 +127,10 @@ impl MemorySource for LinuxProcess {
                 size: end - base,
                 path,
             })
-            .collect()
+            .collect();
+        // Two files can share a name; the lower one is the answer every time.
+        modules.sort_by_key(|m: &ModuleInfo| m.base);
+        modules
     }
 }
 

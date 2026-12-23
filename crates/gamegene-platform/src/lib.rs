@@ -16,6 +16,9 @@ pub struct ProcessInfo {
     pub name: String,
 }
 
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+mod module_cache;
+
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "windows")]
