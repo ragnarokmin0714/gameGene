@@ -50,6 +50,8 @@ pub(super) struct TypesPanel {
     /// start of the instance, `n` is the `n`-th field of the layout.
     pub addr_input: String,
     pub anchor: usize,
+    /// The anchor was just picked: bring its row into view.
+    show_anchor: bool,
 }
 
 /// Where a Unity game's `Managed` folder would be. Candidates only; the caller
@@ -472,11 +474,12 @@ impl GameGeneApp {
                                 .selected_text(anchor_label(self.types.anchor))
                                 .show_ui(ui, |ui| {
                                     for i in 0..=layout.fields.len() {
-                                        ui.selectable_value(
+                                        let picked = ui.selectable_value(
                                             &mut self.types.anchor,
                                             i,
                                             anchor_label(i),
                                         );
+                                        self.types.show_anchor |= picked.clicked();
                                     }
                                 });
                         });
@@ -502,13 +505,24 @@ impl GameGeneApp {
                         }
 
                         let src = self.source.as_deref();
+                        let anchor = self.types.anchor;
+                        let show_anchor = std::mem::take(&mut self.types.show_anchor);
                         egui::ScrollArea::vertical()
                             .id_source("types-fields")
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 egui::Grid::new("types-grid")
                                     .num_columns(5)
-                                    .striped(true)
+                                    // Row 0 is the header, so a field's row is
+                                    // its anchor number.
+                                    .with_row_color(move |row, style| {
+                                        let v = &style.visuals;
+                                        if row > 0 && row == anchor {
+                                            Some(v.selection.bg_fill.gamma_multiply(0.4))
+                                        } else {
+                                            (row % 2 == 1).then_some(v.faint_bg_color)
+                                        }
+                                    })
                                     .show(ui, |ui| {
                                         ui.strong(tr.types_col_offset);
                                         ui.strong(tr.types_col_field);
@@ -516,9 +530,13 @@ impl GameGeneApp {
                                         ui.strong(tr.types_col_value);
                                         ui.label("");
                                         ui.end_row();
-                                        for f in &layout.fields {
+                                        for (i, f) in layout.fields.iter().enumerate() {
                                             let from = f.declared_by.assembly;
-                                            ui.monospace(format!("+{:#06X}", f.offset));
+                                            let offset =
+                                                ui.monospace(format!("+{:#06X}", f.offset));
+                                            if show_anchor && i + 1 == anchor {
+                                                offset.scroll_to_me(Some(egui::Align::Center));
+                                            }
                                             let name = ui.label(&f.name);
                                             if f.inherited {
                                                 name.on_hover_text(format!(
@@ -829,6 +847,75 @@ mod tests {
         app.types.anchor = 9;
         let _ = ctx.run(Default::default(), |ctx| app.types_window(ctx));
         assert_eq!(app.types.anchor, 0);
+    }
+
+    /// Reported from a real session: a class has more fields than fit, and after
+    /// saying which one the address is of there was no telling where it is.
+    #[test]
+    fn the_field_an_address_is_of_is_scrolled_to_and_marked() {
+        use egui::epaint::Shape;
+        let ctx = egui::Context::default();
+        let mut app = GameGeneApp::with_context(&ctx);
+        app.types.show = true;
+        let object = Some(TypeLink::External("System.Object".into()));
+        let mut enemy = ty("", "Enemy", 0x0010_0001, object);
+        enemy.fields = (0..80)
+            .map(|i| FieldDef {
+                name: format!("field{i}"),
+                flags: 0x0006,
+                ty: Some(SigType::I4),
+                signature: Vec::new(),
+                explicit_offset: None,
+            })
+            .collect();
+        app.types.loaded = Some(Loaded {
+            dir: PathBuf::new(),
+            set: AssemblySet::from(assembly("Assembly-CSharp", vec![enemy])),
+            report: LoadReport {
+                roots: vec![0],
+                ..LoadReport::default()
+            },
+        });
+        app.types.selected = Some(TypeId {
+            assembly: 0,
+            index: 0,
+        });
+        app.types.anchor = 1;
+
+        // Where the 70th field is on screen, and whether its row is tinted.
+        let look = |app: &mut GameGeneApp| {
+            let mut seen = (false, false);
+            for _ in 0..30 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1000.0, 700.0),
+                    )),
+                    ..Default::default()
+                };
+                let frame = ctx.run(input, |ctx| app.types_window(ctx));
+                let tint = ctx.style().visuals.selection.bg_fill.gamma_multiply(0.4);
+                let mut at = None;
+                let mut tinted = Vec::new();
+                for s in &frame.shapes {
+                    match &s.shape {
+                        Shape::Text(t) if t.galley.text() == "field70" => {
+                            let rect = t.galley.rect.translate(t.pos.to_vec2());
+                            at = s.clip_rect.contains_rect(rect).then_some(rect);
+                        }
+                        Shape::Rect(r) if r.fill == tint => tinted.push(r.rect),
+                        _ => {}
+                    }
+                }
+                let marked = |r: egui::Rect| tinted.iter().any(|t| t.contains(r.center()));
+                seen = (at.is_some(), at.is_some_and(marked));
+            }
+            seen
+        };
+        assert_eq!(look(&mut app), (false, false), "far below the fold");
+        app.types.anchor = 71;
+        app.types.show_anchor = true;
+        assert_eq!(look(&mut app), (true, true));
     }
 
     #[test]

@@ -108,6 +108,40 @@ fn a_garbled_name_is_still_found_by_its_real_key() {
     assert!(p.matches(" gOLD ") && p.matches(""));
 }
 
+/// Unity garbles a key that is not plain ASCII, but games tend to keep a list of
+/// their own keys as text, and text survives.
+#[test]
+fn garbled_names_are_restored_from_text_the_game_stores() {
+    let garbled = |key: &str, variant: usize, value: &[u8]| {
+        let hash = key_hashes(key)[variant];
+        raw(&format!("\u{91d1}?\u{e000}_h{hash}"), REG_BINARY, value)
+    };
+    let store = MockPrefs::default();
+    store.set_raw(garbled("金錢", 1, b"2135\0"));
+    store.set_raw(garbled("天數", 0, b"3\0"));
+    store.set_raw(garbled("お金", 2, b"8\0"));
+    store.set_raw(garbled("沒人提過", 1, b"5\0"));
+    store.set("KeyList", text("HP,金錢, 天數,AP"));
+    store.set("save", text(r#"{"お金":"8","名前":"x"}"#));
+    let list = load(&store, &at()).unwrap();
+    let named = |value: &str| {
+        let p = list.iter().find(|p| p.value == text(value)).unwrap();
+        (p.key.as_str(), p.verified)
+    };
+    assert_eq!(named("2135"), ("金錢", true));
+    assert_eq!(named("3"), ("天數", true));
+    assert_eq!(named("8"), ("お金", true));
+    assert!(!named("5").1, "no text names it, so it stays as stored");
+    assert!(list.iter().any(|p| p.matches("天")), "part of a name");
+
+    // The name shown is new; the one written to is the one that was read.
+    let gold = list.iter().find(|p| p.key == "金錢").unwrap();
+    overwrite(&store, &at(), gold, &text("99999")).unwrap();
+    assert_eq!(store.list(&at()).unwrap().len(), 6, "no value was added");
+    let written = store.read(&at(), &gold.raw.name).unwrap().unwrap();
+    assert_eq!(written.data, b"99999\0");
+}
+
 #[test]
 fn an_edit_keeps_the_type_and_refuses_what_does_not_fit() {
     assert_eq!(PrefValue::Int(1).parse_like(" 99 "), Ok(PrefValue::Int(99)));

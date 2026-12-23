@@ -722,7 +722,14 @@ impl GameGeneApp {
             let total = self.scan.session.as_ref().map_or(0, ScanSession::len);
             let (addrs, shown) = self.shown_results(filter);
             if !self.narrowing() {
-                ui.label(RichText::new(tr.no_scan).weak());
+                // An empty list is where a first visit looks for what to do.
+                let steps = if self.source.is_some() {
+                    tr.start_scan
+                } else {
+                    tr.start_attach
+                };
+                ui.add_space(4.0);
+                ui.label(steps);
             } else if filter.is_active() {
                 ui.label(RichText::new(format!("{} / {} {}", shown, total, tr.matches)).weak());
             }

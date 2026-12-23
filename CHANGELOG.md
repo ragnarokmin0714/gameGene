@@ -12,21 +12,27 @@ breaking changes).
   games keep gold, HP and the like as *text* in Unity's PlayerPrefs, which on
   Windows is the registry, and only turn it into a number for the instant they
   need one. There is nothing in memory to find, so a scan always ends at zero
-  matches. Attach and press *Detect* (or type the company and game name, which
-  works with the game closed), search by name or by the amount on screen, and
-  write a new value.
+  matches. Attach, open the window, search by name or by the amount on screen,
+  and write a new value. Typing the company and game name works with the game
+  closed.
   - **Everything is backed up first.** Before the first edit, all of the
     game's values are saved to a `.reg` file; double-clicking it puts them
     back. If the backup cannot be written, nothing is edited. Each value also
-    has its own *Undo*.
+    has its own *Undo*, which brings back text you deleted from the box too.
   - **It says when the game undoes an edit.** The selected value is read again
     every second, so "nothing happened" and "the game wrote its own number
     over it" no longer look the same. *Changed only* lists what differs since
-    the last read: spend some gold, read again, and there it is.
+    the last read: spend some gold, press *Read again* beside it, and there it
+    is.
+  - **Names that are not ASCII are readable.** Unity stores them garbled in the
+    registry. Each carries a hash of the real name, and games often keep a list
+    of their own names as text, so whatever fits a hash is put back. A name the
+    game never stores stays garbled; searching for the real one still finds it.
   - **Only this game's own values can be reached**: its key under
     `HKEY_CURRENT_USER\Software`, existing entries, same type. There is no way
     to create or delete one. This is the first time GameGene uses the
-    registry; nothing is read or written until you press a button there.
+    registry: nothing is read until you open that window, and nothing is
+    written until you press *Write* or *Undo*.
 - **A type browser for Mono/Unity games (the *Types* window).** Attach to a
   Unity game and press *Detect*: GameGene finds the `<Game>_Data\Managed`
   folder next to the executable, reads the game's assemblies, and lists its
@@ -35,6 +41,7 @@ breaking changes).
   scanning — and each field's live value appears beside it, with a ＋ to add
   it to the cheat table under its own name (`Player.gold`). "A record is 0x48
   bytes and +0x38 looks like an `Int32`" becomes a named struct you can read.
+  Saying which field the address is of scrolls to that field and marks it.
   - **Base classes and structs from other assemblies now resolve.** Nearly
     every class a Unity game defines derives from `MonoBehaviour`, which
     lives in `UnityEngine.CoreModule.dll`, and a `Vector3` or `DateTime`
@@ -139,6 +146,11 @@ breaking changes).
     writing, stops, and checks the process lives on.
 
 ### Changed
+- **The empty results list says what to do next**, instead of "not scanned yet":
+  how to attach, then how to scan. *Detect game* is now *Detect and attach* and
+  stands out until something is attached, because that is what it always did;
+  *Attach* is greyed out once there is nothing left for it to do, and its
+  tooltip says that attaching does not touch the game's save.
 - **The two "Claude" themes are now called "Warm" and "Warm Dark".** Colours and
   typeface are unchanged, and a theme you had already picked stays picked.
 - `gamegene-platform` gains a `watchpoints` feature; `gamegene-app` forwards it

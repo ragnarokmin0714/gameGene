@@ -19,6 +19,7 @@
 //!   UTF-8 with a terminating NUL.
 
 use crate::error::PrefsError;
+use std::collections::HashMap;
 
 /// `REG_BINARY`: how a string is stored.
 pub const REG_BINARY: u32 = 3;
@@ -179,9 +180,10 @@ pub struct Pref {
     pub raw: RawPref,
     /// The key as the game spells it, without the hash.
     pub key: String,
-    /// Whether the hash confirms `key`. A key that is not plain ASCII may have
-    /// been damaged on its way into the registry; then this is false, the key
-    /// reads as garbage, and searching for the real key still finds it.
+    /// Whether the hash confirms `key`. A key that is not plain ASCII is damaged
+    /// on its way into the registry. [`load`] gives it its name back if it can;
+    /// if not, this is false, the key reads as garbage, and searching for the
+    /// real key still finds it.
     pub verified: bool,
     pub value: PrefValue,
     hash: u32,
@@ -257,11 +259,57 @@ pub trait PrefStore: Send + Sync {
     fn write(&self, at: &PrefsLocation, pref: &RawPref) -> Result<(), PrefsError>;
 }
 
+/// Longest key looked for when giving garbled ones their names back, in bytes.
+const MAX_KEY: usize = 256;
+
+/// Give keys that were garbled in the registry their real names back.
+///
+/// The damage cannot be undone from the name itself, but the hash beside it was
+/// made from the real key. Games that list or save their own keys spell them out
+/// in the values, which are stored intact, so every piece of text there is tried
+/// against the hashes. A match is as good as the check a readable name passes.
+fn restore_names(prefs: &mut [Pref]) {
+    let mut garbled: HashMap<u32, Vec<usize>> = HashMap::new();
+    for (i, p) in prefs.iter().enumerate().filter(|(_, p)| !p.verified) {
+        garbled.entry(p.hash).or_default().push(i);
+    }
+    if garbled.is_empty() {
+        return;
+    }
+    let mut found: Vec<(usize, String)> = Vec::new();
+    for p in prefs.iter() {
+        let PrefValue::Text(text) = &p.value else {
+            continue;
+        };
+        let pieces = text.split([',', ';', '|', ':', '"', '\n', '\r', '\t']);
+        for piece in std::iter::once(&text[..]).chain(pieces) {
+            let piece = piece.trim();
+            // An ASCII key is stored undamaged, so it is never the one missing.
+            if piece.len() > MAX_KEY || piece.is_ascii() {
+                continue;
+            }
+            for hash in key_hashes(piece) {
+                for i in garbled.remove(&hash).into_iter().flatten() {
+                    found.push((i, piece.to_owned()));
+                }
+            }
+        }
+        if garbled.is_empty() {
+            break;
+        }
+    }
+    for (i, key) in found {
+        prefs[i].key = key;
+        prefs[i].verified = true;
+    }
+}
+
 /// The game's PlayerPrefs, sorted by key.
 pub fn load(store: &dyn PrefStore, at: &PrefsLocation) -> Result<Vec<Pref>, PrefsError> {
     let mut out: Vec<Pref> = (store.list(at)?.into_iter())
         .filter_map(Pref::decode)
         .collect();
+    restore_names(&mut out);
     out.sort_by_cached_key(|p| (p.key.to_lowercase(), p.hash));
     Ok(out)
 }

@@ -53,6 +53,7 @@ pub struct Tr {
     pub refresh: &'static str,
     pub filter_hint: &'static str,
     pub attach: &'static str,
+    pub attach_hint: &'static str,
     pub detach: &'static str,
     pub detect_game: &'static str,
     pub detect_hint: &'static str,
@@ -87,7 +88,9 @@ pub struct Tr {
     pub filter_neg: &'static str,
     pub filter_clear: &'static str,
     pub filter_note: &'static str,
-    pub no_scan: &'static str,
+    /// What to do next, in the empty results list: before and after attaching.
+    pub start_attach: &'static str,
+    pub start_scan: &'static str,
     pub add_table: &'static str,
     pub row_hint: &'static str,
 
@@ -246,6 +249,8 @@ pub struct Tr {
     pub prefs_search_hint: &'static str,
     pub prefs_only_changed: &'static str,
     pub prefs_changed_hint: &'static str,
+    pub prefs_reread: &'static str,
+    pub prefs_changed_steps: &'static str,
     pub prefs_was: &'static str,
     pub prefs_garbled: &'static str,
     pub prefs_col_key: &'static str,

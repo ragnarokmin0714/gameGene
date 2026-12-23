@@ -66,8 +66,8 @@ GameGene targets **64-bit** processes.
 2. **Run as Administrator.** Attaching to another process needs the
    `PROCESS_VM_READ | PROCESS_VM_WRITE | PROCESS_VM_OPERATION` rights, which a
    normal user token may not grant against a game.
-3. Launch your single-player game, then in GameGene: pick the process in the
-   left list → **Attach**.
+3. Launch your single-player game, switch back to GameGene and press **Detect
+   and attach**, or pick the process in the left list → **Attach**.
 4. Scan → change the value in-game → **Next scan** to narrow → edit or freeze.
 
 Caveats:
@@ -146,9 +146,9 @@ It is the single most common false-positive label for unsigned developer tools.
 - No dropping / downloading of other executables.
 
 What it does do is read and write the memory of the process **you** attach to,
-and — only when you press the buttons in the *PlayerPrefs* window — read and
-change that one Unity game's own saved values in the registry
-(`HKEY_CURRENT_USER\Software\<company>\<game>`), after backing them up. And it's
+and — only in the *PlayerPrefs* window — read that one Unity game's own saved
+values in the registry (`HKEY_CURRENT_USER\Software\<company>\<game>`), and
+change the ones you press *Write* for, after backing them all up. And it's
 open source — you can read every `unsafe` syscall in
 [`gamegene-platform`](crates/gamegene-platform/src) and build it yourself.
 
@@ -213,10 +213,11 @@ A locator says *how to find the address again*:
   it re-derives the address by following pointers, surviving restarts even when
   the value's allocation moves.
 
-Click **Pin** on a table entry to run a *pointer scan*: GameGene searches for a
-pointer path from a static module base to the entry's current address and, if it
-finds one, rewrites the locator as that pointer chain automatically — turning a
-one-session absolute address into one that survives restarts.
+Click **Pin** on a table entry to run a *pointer scan*: GameGene searches for
+pointer paths from a static module base to the entry's current address and lists
+them. One scan cannot tell a stable path from a coincidence, so restart the game,
+find the value again, enter its new address and press **Revalidate**; after a few
+rounds, press **Use this** on one that is left. The entry then survives restarts.
 
 So the "avoid rescanning" workflow is: find it once → **Pin** it → next session,
 **Load** the table and **Apply** or **Freeze** without scanning again.
@@ -227,8 +228,8 @@ So the "avoid rescanning" workflow is: find it once → **Pin** it → next sess
 
 If every scan of a Unity game ends at zero matches, the number may not be in
 memory as a number at all. Some games keep their stats as text in Unity's
-*PlayerPrefs* (the registry, on Windows). Open **PlayerPrefs**, press
-**Detect**, search for the amount you see in the game, and write a new one.
+*PlayerPrefs* (the registry, on Windows). Attach to the game, open
+**PlayerPrefs**, search for the amount you see in the game, and write a new one.
 
 Load your save first and edit after: loading usually overwrites these values.
 Before the first edit GameGene saves all of them to a `.reg` file and shows

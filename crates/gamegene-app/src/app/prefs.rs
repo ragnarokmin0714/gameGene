@@ -29,12 +29,21 @@ struct Row {
     preview: String,
     /// What it was at the previous reading, if it has changed since.
     was: Option<String>,
+    /// The last reading's value and preview, if following this one value has
+    /// moved past them. The next reading compares with these: comparing with
+    /// what was followed would call a value that just changed unchanged.
+    read: Option<(RawPref, String)>,
 }
 
 impl Row {
     fn new(pref: Pref, was: Option<String>) -> Row {
         let preview = preview_of(&pref.value);
-        Row { pref, preview, was }
+        Row {
+            pref,
+            preview,
+            was,
+            read: None,
+        }
     }
 }
 
@@ -114,6 +123,9 @@ pub(super) struct PrefsPanel {
     company: String,
     product: String,
     loaded: Option<Loaded>,
+    /// Whether the attached game's names have been looked up without being
+    /// asked. Once per attach: a failure must not repeat every frame.
+    looked: bool,
     /// Why the last detect or read failed.
     error: Option<Problem>,
     query: String,
@@ -140,6 +152,7 @@ impl PrefsPanel {
             company: String::new(),
             product: String::new(),
             loaded: None,
+            looked: false,
             error: None,
             query: String::new(),
             only_changed: false,
@@ -161,6 +174,7 @@ impl PrefsPanel {
     pub(super) fn attached_to(&mut self, game: &str) {
         let changed = !self.game.is_empty() && self.game != game;
         self.game = game.to_owned();
+        self.looked = false;
         if !changed {
             return;
         }
@@ -185,6 +199,23 @@ impl PrefsPanel {
         self.read()
     }
 
+    /// Whether to look the game up unasked: the window is open on an attached
+    /// game and there is nothing in it yet that could be lost.
+    fn should_look(&self) -> bool {
+        !self.looked
+            && self.loaded.is_none()
+            && self.company.trim().is_empty()
+            && self.product.trim().is_empty()
+    }
+
+    /// Whether the two boxes name what is listed, so that reading means reading
+    /// it *again* rather than opening something else.
+    fn names_what_is_listed(&self) -> bool {
+        (self.loaded.as_ref()).is_some_and(|l| {
+            l.at.company() == self.company.trim() && l.at.product() == self.product.trim()
+        })
+    }
+
     /// Read every value at the location in the two boxes. Reading the same
     /// location again marks what changed since the last time.
     fn read(&mut self) -> Result<(), Problem> {
@@ -199,8 +230,13 @@ impl PrefsPanel {
                     .into_iter()
                     .map(|p| {
                         let was = match old.get(&p.raw.name[..]) {
-                            Some(r) if r.pref.raw == p.raw => None,
-                            Some(r) => Some(r.preview.clone()),
+                            Some(r) => {
+                                let (raw, preview) = match &r.read {
+                                    Some((raw, preview)) => (raw, preview),
+                                    None => (&r.pref.raw, &r.preview),
+                                };
+                                (*raw != p.raw).then(|| preview.clone())
+                            }
                             None => Some("—".into()),
                         };
                         Row::new(p, was)
@@ -277,12 +313,27 @@ impl PrefsPanel {
         Ok(())
     }
 
-    /// Put back what the selected value was before its first edit.
+    /// Whether there is anything to undo: a value written here, or text in the
+    /// box that is not what the game has.
+    fn can_undo(&self) -> bool {
+        let Some(row) = self.selected_row() else {
+            return false;
+        };
+        let written =
+            (self.loaded.as_ref()).is_some_and(|l| l.undo.contains_key(&row.pref.raw.name));
+        written || self.input != row.pref.value.display()
+    }
+
+    /// Put back what the selected value was before its first edit. If nothing
+    /// was written, only the box is behind: put the stored value back in it.
     fn undo(&mut self) -> Result<(), Problem> {
+        let stored = self.selected_row().map(|r| r.pref.value.display());
         let (Some(name), Some(l)) = (&self.selected, self.loaded.as_mut()) else {
             return Ok(());
         };
         let Some(original) = l.undo.get(name).cloned().and_then(Pref::decode) else {
+            self.input = stored.unwrap_or_default();
+            self.note = None;
             return Ok(());
         };
         prefs::overwrite(&*self.store, &l.at, &original, &original.value)?;
@@ -326,9 +377,15 @@ impl PrefsPanel {
         if row.pref.raw == now {
             return Ok(());
         }
-        let was = std::mem::take(&mut row.preview);
-        if let Some(pref) = Pref::decode(now) {
-            *row = Row::new(pref, Some(was));
+        let read = (row.read.take())
+            .unwrap_or_else(|| (row.pref.raw.clone(), std::mem::take(&mut row.preview)));
+        if let Some(mut pref) = Pref::decode(now) {
+            // The name took the whole list to work out; see `prefs::load`.
+            pref.key = std::mem::take(&mut row.pref.key);
+            pref.verified = row.pref.verified;
+            let changed = read.0 != pref.raw;
+            *row = Row::new(pref, changed.then(|| read.1.clone()));
+            row.read = changed.then_some(read);
         }
         self.generation += 1;
         Ok(())
@@ -412,13 +469,16 @@ impl GameGeneApp {
         if !self.prefs.show {
             return;
         }
-        self.prefs.poll();
-        self.prefs.refresh_list();
-
         let tr = self.tr();
-        let panel = &mut self.prefs;
         let mut open = true;
         let mut act = None;
+        if self.source.is_some() && self.prefs.should_look() {
+            self.prefs.looked = true;
+            self.prefs_act(Act::Detect);
+        }
+        self.prefs.poll();
+        self.prefs.refresh_list();
+        let panel = &mut self.prefs;
 
         // Clamped every frame, like the other windows: a size saved by an
         // older version must not spill past the screen.
@@ -443,7 +503,9 @@ impl GameGeneApp {
                     if ui.button(tr.types_detect).clicked() {
                         act = Some(Act::Detect);
                     }
-                    if ui.button(tr.prefs_read).clicked() {
+                    // Once they are listed, reading them again is part of finding
+                    // what changed, and its button sits there.
+                    if !panel.names_what_is_listed() && ui.button(tr.prefs_read).clicked() {
                         act = Some(Act::Read);
                     }
                 });
@@ -459,10 +521,9 @@ impl GameGeneApp {
                 ui.horizontal_wrapped(|ui| {
                     bar_label(ui, tr.types_search);
                     ui.add(control_edit(&mut panel.query, 200.0).hint_text(tr.prefs_search_hint));
-                    ui.checkbox(&mut panel.only_changed, tr.prefs_only_changed)
-                        .on_hover_text(tr.prefs_changed_hint);
                     bar_label(ui, &format!("{} {}", panel.listed.len(), tr.matches));
                 });
+                act = changes_bar(ui, panel, tr).or(act.take());
                 ui.separator();
 
                 // The editor is drawn first, at the bottom, so the list gets
@@ -486,32 +547,72 @@ impl GameGeneApp {
                 act = rows(ui, panel, tr).or(act.take());
             });
 
+        if let Some(act) = act {
+            self.prefs_act(act);
+        }
+        if !open {
+            self.prefs.show = false;
+        }
+    }
+
+    fn prefs_act(&mut self, act: Act) {
         match act {
-            Some(Act::Detect) => {
+            Act::Detect => {
                 let modules = self.source.as_deref().map(|s| s.modules());
                 self.prefs.error = match modules {
                     Some(m) => self.prefs.detect(&m).err(),
                     None => Some(Problem::NotAttached),
                 };
             }
-            Some(Act::Read) => self.prefs.error = self.prefs.read().err(),
-            Some(Act::Select(i)) => self.prefs.select(i),
-            Some(Act::Apply) => {
+            Act::Read => self.prefs.error = self.prefs.read().err(),
+            Act::Select(i) => self.prefs.select(i),
+            Act::Apply => {
                 if let Err(e) = self.prefs.apply() {
                     self.prefs.note = Some(Note::Failed(e));
                 }
             }
-            Some(Act::Undo) => {
+            Act::Undo => {
                 if let Err(e) = self.prefs.undo() {
                     self.prefs.note = Some(Note::Failed(e));
                 }
             }
-            None => {}
-        }
-        if !open {
-            self.prefs.show = false;
         }
     }
+}
+
+/// Finding what a move in the game changed: the filter, the button it needs, and
+/// what to do with them, tinted as one thing while the filter is on.
+fn changes_bar(ui: &mut egui::Ui, panel: &mut PrefsPanel, tr: &i18n::Tr) -> Option<Act> {
+    let on = panel.only_changed;
+    let selection = ui.visuals().selection.bg_fill;
+    let mut act = None;
+    egui::Frame::none()
+        .fill(if on {
+            selection.gamma_multiply(0.25)
+        } else {
+            egui::Color32::TRANSPARENT
+        })
+        .rounding(6.0)
+        .inner_margin(egui::Margin::symmetric(if on { 6.0 } else { 0.0 }, 3.0))
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut panel.only_changed, tr.prefs_only_changed)
+                    .on_hover_text(tr.prefs_changed_hint);
+                let mut again = egui::Button::new(tr.prefs_reread);
+                if on {
+                    again = again.stroke(ui.visuals().selection.stroke);
+                }
+                if ui.add(again).clicked() {
+                    act = Some(Act::Read);
+                }
+            });
+            // On its own line: beside the button, a long translation wrapped
+            // back underneath it.
+            if on {
+                ui.label(tr.prefs_changed_steps);
+            }
+        });
+    act
 }
 
 /// The list: key, type, value. Painted by hand so that a row is one fixed-height
@@ -640,9 +741,7 @@ fn editor(ui: &mut egui::Ui, panel: &mut PrefsPanel, tr: &i18n::Tr) -> Option<Ac
     // Only now: a value that is not editable can be megabytes to copy.
     let value = row.pref.value.clone();
 
-    let can_undo = (panel.loaded.as_ref())
-        .zip(panel.selected.as_ref())
-        .is_some_and(|(l, name)| l.undo.contains_key(name));
+    let can_undo = panel.can_undo();
     let long = is_long(&panel.input);
     if long {
         egui::ScrollArea::vertical()
@@ -806,6 +905,146 @@ mod tests {
         assert_eq!(stored(&store, &p, "gold"), text("2135"));
         assert_eq!(p.input, "2135");
         assert_eq!(p.note, Some(Note::Undone));
+    }
+
+    /// Reported from a real session: with the text in the box deleted and nothing
+    /// written, Undo was greyed out and the value could not be got back.
+    #[test]
+    fn undo_brings_back_text_that_was_only_deleted_from_the_box() {
+        let dir = TempDir::new("prefs-box");
+        let (store, mut p) = panel(&dir);
+        pick(&mut p, "gold");
+        assert!(!p.can_undo(), "nothing to undo yet");
+        p.input.clear();
+        assert!(p.can_undo());
+        p.undo().unwrap();
+        assert_eq!(p.input, "2135");
+        assert!(!p.can_undo());
+
+        // The same after a write was undone, and with an emptied value written.
+        for new in ["99999", ""] {
+            p.input = new.into();
+            p.apply().unwrap();
+            p.input.clear();
+            p.undo().unwrap();
+            assert_eq!((&*p.input, p.can_undo()), ("2135", false));
+            assert_eq!(stored(&store, &p, "gold"), text("2135"));
+            p.input.clear();
+            p.undo().unwrap();
+            assert_eq!(p.input, "2135");
+        }
+    }
+
+    /// The selected value is followed every second, so by the time the list is
+    /// read again it is already up to date. It changed all the same.
+    #[test]
+    fn a_followed_value_still_counts_as_changed() {
+        let dir = TempDir::new("prefs-followed");
+        let (store, mut p) = panel(&dir);
+        pick(&mut p, "gold");
+        let was = |p: &PrefsPanel| p.selected_row().unwrap().was.clone();
+        for value in ["2100", "2050"] {
+            store.set("gold", text(value));
+            poll_now(&mut p);
+            assert_eq!(was(&p).as_deref(), Some("2135"));
+        }
+        p.read().unwrap();
+        assert_eq!(was(&p).as_deref(), Some("2135"), "since the last reading");
+        p.read().unwrap();
+        assert_eq!(was(&p), None, "nothing since then");
+
+        store.set("gold", text("1"));
+        poll_now(&mut p);
+        store.set("gold", text("2050"));
+        poll_now(&mut p);
+        assert_eq!(was(&p), None, "back to what was read");
+    }
+
+    /// Following one value must not lose the name the whole list was needed for.
+    #[test]
+    fn a_restored_name_survives_the_value_changing() {
+        let dir = TempDir::new("prefs-name");
+        let (store, mut p) = panel(&dir);
+        let garbled = |value: &str| {
+            let name = format!("?_h{}", prefs::key_hashes("金錢")[1]);
+            RawPref {
+                name: name.encode_utf16().collect(),
+                kind: prefs::REG_BINARY,
+                data: [value.as_bytes(), &[0]].concat(),
+            }
+        };
+        store.set_raw(garbled("50"));
+        store.set("keys", text("HP,金錢"));
+        p.read().unwrap();
+        pick(&mut p, "金錢");
+        store.set_raw(garbled("40"));
+        poll_now(&mut p);
+        let row = p.selected_row().unwrap();
+        assert_eq!((&*row.pref.key, &*row.preview), ("金錢", "40"));
+        assert!(row.pref.verified);
+    }
+
+    /// Opening the window on an attached game is enough; a failure is reported
+    /// once, and what the user typed is never replaced.
+    #[test]
+    fn an_attached_game_is_looked_up_when_the_window_opens() {
+        let dir = TempDir::new("prefs-open");
+        std::fs::create_dir(dir.0.join("Hero_Data")).unwrap();
+        std::fs::write(dir.0.join("Hero_Data/app.info"), "Acme\nHero").unwrap();
+        let game = |exe: &str| -> Arc<dyn MemorySource> {
+            let path = dir.0.join(exe).display().to_string();
+            Arc::new(Game(path))
+        };
+        let ctx = egui::Context::default();
+        let mut app = GameGeneApp::with_context(&ctx);
+        let (_, p) = panel(&dir);
+        app.prefs = PrefsPanel::new(p.store.clone(), None);
+        app.prefs.show = true;
+        let frame = |app: &mut GameGeneApp| {
+            let _ = ctx.run(Default::default(), |ctx| app.prefs_window(ctx));
+        };
+        frame(&mut app);
+        assert!(app.prefs.loaded.is_none() && app.prefs.error.is_none());
+
+        app.attached(game("Other.exe"), 1, "Other.exe".into());
+        frame(&mut app);
+        assert_eq!(app.prefs.error, Some(Problem::NoAppInfo));
+        app.prefs.error = None;
+        frame(&mut app);
+        assert_eq!(app.prefs.error, None, "asked once, not every frame");
+
+        app.attached(game("Hero.exe"), 2, "Hero.exe".into());
+        frame(&mut app);
+        assert_eq!(app.prefs.company, "Acme");
+        assert_eq!(app.prefs.loaded.as_ref().unwrap().rows.len(), 3);
+        assert!(app.prefs.names_what_is_listed());
+
+        let mut typed = PrefsPanel::new(p.store.clone(), None);
+        typed.product = "Mine".into();
+        assert!(!typed.should_look() && !typed.names_what_is_listed());
+    }
+
+    /// A process that is nothing but an executable at a path.
+    struct Game(String);
+
+    impl MemorySource for Game {
+        fn read(&self, _: u64, _: &mut [u8]) -> Result<usize, gamegene_core::MemError> {
+            Ok(0)
+        }
+        fn write(&self, _: u64, _: &[u8]) -> Result<(), gamegene_core::MemError> {
+            Ok(())
+        }
+        fn regions(&self) -> Vec<gamegene_core::MemoryRegion> {
+            Vec::new()
+        }
+        fn modules(&self) -> Vec<ModuleInfo> {
+            vec![ModuleInfo {
+                name: "game.exe".into(),
+                base: 0,
+                size: 0,
+                path: self.0.clone(),
+            }]
+        }
     }
 
     #[test]

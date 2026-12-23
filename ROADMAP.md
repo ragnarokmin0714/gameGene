@@ -3,24 +3,24 @@
 Planned work, so a future version bump can be decided from one document.
 Shipped changes are recorded in [CHANGELOG.md](CHANGELOG.md), not here.
 
-## Next up — checks owed on 0.23.0-rc.4 (needs the Windows machine)
+## Next up — checks owed on 0.23.0 (needs the Windows machine)
 
 Nothing below can be verified on the headless dev box, and 0.23.0 final waits
-on it. The build is the published pre-release
-`gamegene-0.23.0-rc.4-windows-x86_64.zip`.
+on what is not ticked. Ticked items were seen working on 0.23.0-rc.4
+(2026-12-24); the rest is for the next pre-release.
 
-**PlayerPrefs window**, on a Unity game that keeps its stats there. The registry
-code has only run against a scratch key in CI, so all of this is a first:
+**PlayerPrefs window**, on a Unity game that keeps its stats there:
 
-- [ ] *Detect* reads the company and game name from `app.info`, and the list
-      shows readable names, including any that are not ASCII.
-- [ ] Searching for the amount on screen finds the entry.
-- [ ] After a write: does the running game show it at once, after changing
-      screens, or only after a restart? Unity's documentation does not say.
-- [ ] Saving and loading in the game keeps the edited value.
-- [ ] *Undo* restores the value; double-clicking the backup `.reg` restores all.
-- [ ] A `float` entry reads as the right number. Unity stores one as eight bytes
-      under a type meant for four; the reader is written from that description.
+- [x] The company and game name come from `app.info`.
+- [ ] Names that are not ASCII are readable. rc.4 showed them garbled; the real
+      ones are now recovered from the game's own key list.
+- [x] Searching for the amount on screen finds the entry.
+- [x] The running game shows an edit after changing screens or buying something,
+      and keeps it through saving and loading.
+- [x] *Undo* restores the value.
+- [ ] *Undo* also brings back a value that was only deleted from the box.
+- [ ] Double-clicking the backup `.reg` restores everything.
+- [x] A `float` entry reads as the right number.
 
 **Types window**, on a Mono game (one with a `<Game>_Data\Managed` folder):
 
@@ -28,13 +28,14 @@ code has only run against a scratch key in CI, so all of this is a first:
       missing). A count of zero missing shows nothing at all, which read as
       ambiguous: say "0" instead.
 - [x] A `MonoBehaviour` subclass shows offsets rather than a refusal (rc.2).
-- [ ] Find one plain field by scanning, pick its type, enter the address and
+- [x] Find one plain field by scanning, pick its type, enter the address and
       choose that field as what the address is. The *other* fields' values
-      should make sense. This is the first check against a live game.
+      made sense, in a live game.
+- [ ] Choosing that field scrolls to its row and marks it.
 - [ ] Toggle *GC-aware order* on a type that mixes references and numbers, and
       note which setting matches. That is this game's layout order.
 - [ ] ＋ adds the field to the cheat table, and the entry reads and writes.
-- [ ] The window looks right in all three languages; no human has seen it yet.
+- [x] The window looks right in all three languages.
 
 **Next scan** (fixed after rc.2, reproduced only against simulated Windows
 reads): narrow a known value on a live game, and rescan an unchanged value; the
@@ -44,7 +45,7 @@ there, zero matches is the right answer.
 **Fixes that only a real game and window can confirm** (each has a test behind
 it, none has run on Windows by hand):
 
-- [ ] Freeze a value, minimise GameGene, play on: the value stays put.
+- [x] Freeze a value, minimise GameGene, play on: the value stays put.
 - [ ] Restart the game and attach again: raw addresses are no longer frozen, and
       the status bar says so; a pinned entry still is.
 - [ ] An unknown-value scan, then *Unchanged*, on a game using several GB: memory
@@ -334,6 +335,13 @@ save editor that knows any particular game.
   reading and writing another process's memory — it completes a malware
   profile that no amount of explaining will talk an antivirus out of. The
   limitation is the point, not an obstacle to route around.
+- **PlayerPrefs names in a game that keeps no list of them.** Garbled names are
+  recovered from text the game stores, so without such a list they stay garbled.
+  The keys written in its code are string constants in its own assemblies (the
+  `#US` heap), a second place to try against the hashes.
+- **Hints as bright as typed text.** On the dark and warm themes an empty box
+  looks filled in. The scan boxes draw their own hint (`hinted_edit`); the other
+  boxes still use egui's.
 
 ## Performance
 

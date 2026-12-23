@@ -103,9 +103,13 @@ impl GameGeneApp {
 
                 // Attach / detach controls for the selected process.
                 ui.horizontal(|ui| {
-                    let can_attach = self.attach.selected_pid.is_some();
+                    // Nothing left to do once the selected one is attached, and
+                    // *Detect game* attaches by itself.
+                    let selected = self.attach.selected_pid;
+                    let can_attach = selected.is_some() && selected != self.attach.pid;
                     if ui
                         .add_enabled(can_attach, egui::Button::new(tr.attach))
+                        .on_hover_text(tr.attach_hint)
                         .clicked()
                     {
                         if let Some(pid) = self.attach.selected_pid {
@@ -125,12 +129,13 @@ impl GameGeneApp {
                     }
                 });
 
-                // Lock onto whatever game is currently in the foreground.
+                // Lock onto whatever game is currently in the foreground. Until
+                // something is attached this is the way in, so it stands out.
+                let detect = egui::Button::new(tr.detect_game)
+                    .selected(self.source.is_none())
+                    .rounding(ui.visuals().widgets.inactive.rounding);
                 if ui
-                    .add_enabled(
-                        self.attach.last_foreground.is_some(),
-                        egui::Button::new(tr.detect_game),
-                    )
+                    .add_enabled(self.attach.last_foreground.is_some(), detect)
                     .on_hover_text(tr.detect_hint)
                     .clicked()
                 {
