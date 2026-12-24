@@ -15,8 +15,16 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The same checks as every push to main, on the commit being released. If one
+  # fails, nothing is built and nothing is published.
+  check:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+
   build:
-    name: build ${{ matrix.asset }}
+    name: build ${{ matrix.label }}
+    needs: check
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -31,9 +39,11 @@ jobs:
             label: linux-x86_64
             ext: tar.gz
     steps:
-      - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master, 2026-12-10
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
 
       # Name archives with the release version, e.g. gamegene-0.5.0-linux-x86_64.tar.gz.
       # The tag is like "v0.5.0"; strip the leading "v" for the version.
@@ -57,7 +67,10 @@ jobs:
         # surface is a stronger AV signal), and the release is the build that
         # opts in. On Linux the feature compiles to nothing — the platform
         # module is `cfg(target_os = "windows")`.
-        run: cargo build --release -p gamegene-app --features watchpoints
+        #
+        # --locked: exactly the versions in Cargo.lock, which are the ones that
+        # were tested, or no build.
+        run: cargo build --release --locked -p gamegene-app --features watchpoints
 
       - name: Package (Windows)
         if: runner.os == 'Windows'

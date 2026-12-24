@@ -318,6 +318,9 @@ breaking changes).
   above what compilers produce, and each struct is laid out once.
 
 ### Security
+- **A release is published only after its tests pass on Windows and Linux.** The
+  build uses exactly the library versions those tests ran with, and the GitHub
+  actions it is made of are pinned to fixed commits, which cannot be swapped.
 - Updated `serde_json`, `url` and `webbrowser` past their published advisories,
   and `clipboard-win`, `pin-project-lite` and others off withdrawn versions. For
   the Windows build one notice is left: `ttf-parser`, which draws the text, is no

@@ -422,8 +422,6 @@ save editor that knows any particular game.
 
 ## Platform / robustness
 
-- **Harden the release workflow**: run the tests before it publishes, build with
-  `--locked`, pin the actions by commit.
 - macOS backend (`mach_vm_read_overwrite` / `mach_vm_write`) behind the
   existing `MemorySource` trait.
 
