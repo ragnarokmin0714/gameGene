@@ -1265,32 +1265,42 @@ mod tests {
     }
 
     /// What the main screen shows at `size` on scan tab `tab`: every piece of
-    /// text, and those of them that their panel cuts off at the side.
+    /// text that is not cut off at the top or bottom, and those of them that
+    /// their panel cuts off at the side.
     fn main_screen(size: egui::Vec2, lang: Lang, tab: ScanTab) -> (Vec<String>, Vec<String>) {
         let ctx = egui::Context::default();
         let mut app = app_with_session(&ctx);
         app.lang = lang;
         app.scan_tab = tab;
+        // Text and controls are larger with a theme on than egui's own are.
+        let (skin, dark) = ThemeChoice::Light.resolve(false);
+        theme::apply(&ctx, skin, dark);
         app.attach.processes.clear();
         app.add_to_table(BASE, ValueType::I32);
+        app.group.query = "90~110 50".into();
         app.group.scanned = true;
-        app.group.results = vec![GroupHit {
-            anchor: 0x7FF6_1234_5678,
-            others: vec![0x7FF6_1234_567C, 0x7FF6_1234_5680],
-        }];
+        app.group.results = (0..20)
+            .map(|i| GroupHit {
+                anchor: 0x7FF6_1234_5678 + 16 * i,
+                others: vec![0x7FF6_1234_567C + 16 * i, 0x7FF6_1234_5680 + 16 * i],
+            })
+            .collect();
         app.find.pinned = Some(BASE);
-        app.find.results = vec![FindHit {
-            addr: 0x7FF6_1234_5678,
-            encoding: "UTF-16",
-            style: PreviewStyle::Text(TextEncoding::Utf16Le),
-            preview: "gold: 2135 · ".repeat(8),
-        }];
+        app.find.results = (0..20)
+            .map(|i| FindHit {
+                addr: 0x7FF6_1234_5678 + 16 * i,
+                encoding: "UTF-16",
+                style: PreviewStyle::Text(TextEncoding::Utf16Le),
+                preview: "gold: 2135 · ".repeat(8),
+            })
+            .collect();
         let screen = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
             ..Default::default()
         };
         let frame = || {
             ctx.run(screen.clone(), |ctx| {
+                app.top_bar(ctx);
                 app.process_panel(ctx);
                 app.table_panel(ctx);
                 app.scan_panel(ctx);
@@ -1301,9 +1311,12 @@ mod tests {
         let (mut shown, mut cut) = (Vec::new(), Vec::new());
         for s in last.shapes {
             if let egui::Shape::Text(t) = &s.shape {
-                let text = t.galley.rect.translate(t.pos.to_vec2()).x_range();
-                let clip = s.clip_rect.x_range().expand(0.5);
-                if !(clip.contains(text.min) && clip.contains(text.max)) {
+                let text = t.galley.rect.translate(t.pos.to_vec2());
+                let clip = s.clip_rect.expand(0.5);
+                if !(clip.y_range().contains(text.min.y) && clip.y_range().contains(text.max.y)) {
+                    continue;
+                }
+                if !(clip.x_range().contains(text.min.x) && clip.x_range().contains(text.max.x)) {
                     cut.push(t.galley.text().to_owned());
                 }
                 shown.push(t.galley.text().to_owned());
@@ -1321,7 +1334,7 @@ mod tests {
                 let tr = lang.strings();
                 for (tab, buttons) in [
                     (ScanTab::Value, vec![tr.next_scan, tr.settle, tr.reset]),
-                    (ScanTab::Group, vec![tr.next_scan, tr.reset, tr.add_table]),
+                    (ScanTab::Group, vec![tr.next_scan, tr.reset]),
                     (ScanTab::Find, vec![tr.find_search, tr.find_narrow, "×"]),
                 ] {
                     let (shown, cut) = main_screen(size.into(), lang, tab);
@@ -1330,6 +1343,22 @@ mod tests {
                         assert!(shown.iter().any(|t| t == b), "no {b} at {size:?}");
                     }
                 }
+            }
+        }
+    }
+
+    /// The text and the buttons above them took all the height of a small window:
+    /// a group scan, or a search with a hit pinned, found something and showed
+    /// nothing.
+    #[test]
+    fn results_are_in_view_down_to_the_smallest_window() {
+        for lang in [Lang::En, Lang::ZhHant, Lang::Ja] {
+            for tab in [ScanTab::Group, ScanTab::Find] {
+                let (shown, cut) = main_screen(crate::MIN_WINDOW.into(), lang, tab);
+                assert!(cut.is_empty(), "cut off: {cut:?}");
+                // The pinned hit's own address is in capitals.
+                let row = shown.iter().find(|t| t.starts_with("0x7ff6"));
+                assert!(row.is_some(), "no result in {shown:?}");
             }
         }
     }

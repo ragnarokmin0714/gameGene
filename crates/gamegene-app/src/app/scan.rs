@@ -821,8 +821,11 @@ impl GameGeneApp {
         }
         // What this is *for*. Without it the panel is a text box with no stated
         // purpose, and the useful workflow — anchor on a name, then scan nearby
-        // — is invisible.
-        ui.label(RichText::new(tr.find_purpose).weak());
+        // — is invisible. Pinning a hit is that workflow under way, and needs the
+        // room.
+        if self.find.pinned.is_none() {
+            ui.label(RichText::new(tr.find_purpose).weak());
+        }
         ui.separator();
 
         // The pinned pane is above the list and fixed in height, so picking
@@ -873,8 +876,10 @@ impl GameGeneApp {
 
         // The preview takes what the address and the button leave, so the button
         // stays in view in a narrow window.
-        let address = text_width(ui, "0x000000000000  UTF-16", egui::TextStyle::Monospace);
-        let preview_width = row_room(ui, address, tr.add_table).clamp(60.0, 300.0);
+        let address = text_width(ui, "0x000000000000  UTF-16", egui::TextStyle::Monospace)
+            + 2.0 * ui.spacing().button_padding.x; // it is a selectable label
+        let (room, add) = row_room(ui, tr, address, 60.0);
+        let preview_width = room.clamp(40.0, 300.0);
         egui::ScrollArea::vertical()
             .id_source("find_results")
             .auto_shrink([false, false])
@@ -904,7 +909,7 @@ impl GameGeneApp {
                                 egui::Label::new(RichText::new(&hit.preview).monospace())
                                     .truncate(),
                             );
-                            if ui.small_button(tr.add_table).clicked() {
+                            if ui.small_button(add).on_hover_text(tr.add_table).clicked() {
                                 find_add = Some(hit.addr);
                             }
                             ui.end_row();
@@ -962,7 +967,14 @@ impl GameGeneApp {
                     }
                 });
         });
-        ui.label(RichText::new(tr.group_hint).weak());
+        // Only the step at hand: both at once left the results no room in a
+        // small window.
+        let hint = if self.group.scanned {
+            tr.group_narrow_hint
+        } else {
+            tr.group_hint
+        };
+        ui.label(RichText::new(hint).weak());
         let mut do_group = false;
         let mut do_rescan = false;
         let mut do_reset = false;
@@ -1033,7 +1045,7 @@ impl GameGeneApp {
         let src = self.source.as_deref();
         let vt = self.scan.value_type;
         let address = text_width(ui, "0x000000000000", egui::TextStyle::Monospace);
-        let room = row_room(ui, address, tr.add_table);
+        let (room, add) = row_room(ui, tr, address, 100.0);
         let value_width = (room / 2.0).clamp(50.0, 90.0);
         let offsets_width = (room - value_width).clamp(50.0, 150.0);
         egui::ScrollArea::vertical()
@@ -1086,7 +1098,7 @@ impl GameGeneApp {
                                 egui::Label::new(RichText::new(cells).monospace()).truncate(),
                             )
                             .on_hover_text(format!("{}\n{lines}", tr.group_others_hint));
-                            if ui.small_button(tr.add_table).clicked() {
+                            if ui.small_button(add).on_hover_text(tr.add_table).clicked() {
                                 add_addr = Some(address);
                             }
                             ui.end_row();
@@ -1116,7 +1128,8 @@ impl GameGeneApp {
         let mut add_addr = None;
         let mut goto_addr = None;
         let address = text_width(ui, "0x000000000000", egui::TextStyle::Monospace);
-        let value_width = row_room(ui, address, tr.add_table).clamp(50.0, 90.0);
+        let (room, add) = row_room(ui, tr, address, 50.0);
+        let value_width = room.clamp(50.0, 90.0);
         egui::ScrollArea::vertical()
             .id_source(id)
             .max_height(ui.available_height())
@@ -1177,7 +1190,7 @@ impl GameGeneApp {
                                     ui.monospace(format!("{:<7}{}", ty.label(), v.display()));
                                 }
                             });
-                            if ui.small_button(tr.add_table).clicked() {
+                            if ui.small_button(add).on_hover_text(tr.add_table).clicked() {
                                 add_addr = Some(address);
                             }
                             ui.end_row();
@@ -1248,13 +1261,21 @@ fn plus_one(v: ScanValue) -> ScanValue {
 }
 
 /// The width left in a results row for its last text, next to columns `taken`
-/// wide in all and the button labelled `button`.
-fn row_room(ui: &egui::Ui, taken: f32, button: &str) -> f32 {
+/// wide in all, and the label of the add button at its end: "+" alone where the
+/// whole label would leave the text less than `least`.
+fn row_room(ui: &egui::Ui, tr: &i18n::Tr, taken: f32, least: f32) -> (f32, &'static str) {
     let spacing = ui.spacing();
-    let button = text_width(ui, button, egui::TextStyle::Button) + 2.0 * spacing.button_padding.x;
-    // Between four columns at most, and before the scroll bar.
-    let gaps = 4.0 * spacing.item_spacing.x;
-    ui.available_width() - taken - button - gaps - spacing.scroll.bar_width
+    let room = |button| {
+        let button =
+            text_width(ui, button, egui::TextStyle::Button) + 2.0 * spacing.button_padding.x;
+        // Between four columns at most, and before the scroll bar.
+        let gaps = 4.0 * spacing.item_spacing.x;
+        ui.available_width() - taken - button - gaps - spacing.scroll.bar_width
+    };
+    match room(tr.add_table) {
+        full if full >= least => (full, tr.add_table),
+        _ => (room("+"), "+"),
+    }
 }
 
 /// The bar and cancel button that stand in for a tab's buttons while its scan

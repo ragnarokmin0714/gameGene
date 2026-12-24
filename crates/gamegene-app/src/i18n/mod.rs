@@ -167,7 +167,9 @@ pub struct Tr {
     pub tab_find: &'static str,
     pub find_row_hint: &'static str,
     pub find_refresh: &'static str,
+    /// What to do on the group tab: before the first scan, and after it.
     pub group_hint: &'static str,
+    pub group_narrow_hint: &'static str,
     pub group_values_hint: &'static str,
     /// How to write a value, and a range of them.
     pub group_values_help: &'static str,

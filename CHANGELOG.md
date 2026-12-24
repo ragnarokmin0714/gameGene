@@ -26,6 +26,14 @@ breaking changes).
   the first scan went from 0.9 to 0.3 seconds and *Unchanged* from 2.0 to 0.4,
   with the same results and no more memory.
 
+### Fixed
+- **Results are in view in a small window.** With the window near its smallest, the
+  text and buttons above them left no room for the results of a group scan, or of a
+  search with a hit pinned, in English and Japanese: something was found and nothing
+  was shown. The group tab now explains only the step you are at, and the find tab
+  drops its introduction while a hit is pinned. *+ Table* at the end of a row is no
+  longer cut off; where it does not fit it is a *+*.
+
 ## [Unreleased]
 
 ### Added
