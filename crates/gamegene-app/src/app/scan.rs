@@ -969,7 +969,8 @@ impl GameGeneApp {
         ui.horizontal_wrapped(|ui| {
             hinted(ui, &mut self.group.query, tr.group_values_hint, |t| {
                 control_edit(t, 200.0)
-            });
+            })
+            .on_hover_text(tr.group_values_help);
             bar_label(ui, tr.group_span);
             ui.add(egui::DragValue::new(&mut self.group.span).range(4..=65536));
         });
@@ -1282,14 +1283,28 @@ fn progress_row(
 /// Parse a group-scan query string: values separated by spaces or commas;
 /// brackets and parentheses are ignored, so a pasted `[ 100  50  12 ]` works.
 /// Each means what it does in an exact value scan ([`Compare::shown_as`]): a
-/// float is whatever rounds to it, an integer only itself.
+/// float is whatever rounds to it, an integer only itself. `30~31` is a range
+/// with both ends included.
 fn parse_group_query(tr: &i18n::Tr, ty: ValueType, text: &str) -> Result<Vec<GroupQuery>, String> {
+    // One mark for all: `～` and `〜` are what Chinese and Japanese keyboards type,
+    // `…` is how the ranges are shown. Spaces around it do not end the value.
+    let text = text.replace(['～', '〜', '…'], "~");
+    let text = text.split('~').map(str::trim).collect::<Vec<_>>().join("~");
     text.split(|c: char| matches!(c, ',' | '[' | ']' | '(' | ')') || c.is_whitespace())
         .filter(|s| !s.is_empty())
-        .map(|tok| match Compare::shown_as(ty, tok) {
-            Ok(Compare::Between(lo, hi)) => Ok(GroupQuery::Range(lo, hi)),
-            Ok(Compare::Exact(v)) => Ok(GroupQuery::Exact(v)),
-            _ => Err(not_a_value(tr, ty, tok)),
+        .map(|tok| {
+            if let Some((a, b)) = tok.split_once('~') {
+                let parse = |t| ScanValue::parse(ty, t).map_err(|_| not_a_value(tr, ty, tok));
+                let (a, b) = (parse(a)?, parse(b)?);
+                let reversed = a.num_cmp(&b) == Some(std::cmp::Ordering::Greater);
+                let (lo, hi) = if reversed { (b, a) } else { (a, b) };
+                return Ok(GroupQuery::Range(lo, hi));
+            }
+            match Compare::shown_as(ty, tok) {
+                Ok(Compare::Between(lo, hi)) => Ok(GroupQuery::Range(lo, hi)),
+                Ok(Compare::Exact(v)) => Ok(GroupQuery::Exact(v)),
+                _ => Err(not_a_value(tr, ty, tok)),
+            }
         })
         .collect()
 }
@@ -1686,6 +1701,38 @@ mod tests {
             ]
         );
         assert_eq!(group_query_label(&qs[0]), "11.5…12.5");
+    }
+
+    /// Without it, a game that drops decimals (30.9 shown as 30) could not be
+    /// searched here at all: this tab has no "between".
+    #[test]
+    fn a_group_query_can_spell_out_a_range() {
+        let tr = Lang::En.strings();
+        let float = |lo, hi| GroupQuery::Range(ScanValue::F32(lo), ScanValue::F32(hi));
+        for text in [
+            "30~31 12",
+            "[ 30 ~ 31, 12 ]",
+            // What Chinese and Japanese keyboards type.
+            "30～31\u{3000}12",
+            "30 〜 31 12",
+            // The line under the box, copied back into it.
+            "30.0…31.0  11.5…12.5",
+            "31~30 12",
+        ] {
+            let got = parse_group_query(tr, ValueType::F32, text).unwrap();
+            assert_eq!(got, [float(30.0, 31.0), float(11.5, 12.5)], "{text}");
+        }
+        assert_eq!(
+            parse_group_query(tr, ValueType::I32, "-5~-1 50").unwrap(),
+            [
+                GroupQuery::Range(ScanValue::I32(-5), ScanValue::I32(-1)),
+                GroupQuery::Exact(ScanValue::I32(50)),
+            ]
+        );
+        for bad in ["30~", "~31", "~", "30~31~32", "30~x"] {
+            let err = parse_group_query(tr, ValueType::F32, bad).unwrap_err();
+            assert!(err.contains(bad), "{err}");
+        }
     }
 
     /// A number means the same in both tabs. HP shown as 30 was 29.6 in memory:

@@ -169,6 +169,8 @@ pub struct Tr {
     pub find_refresh: &'static str,
     pub group_hint: &'static str,
     pub group_values_hint: &'static str,
+    /// How to write a value, and a range of them.
+    pub group_values_help: &'static str,
     pub group_span: &'static str,
     pub group_range_note: &'static str,
     pub group_others_hint: &'static str,

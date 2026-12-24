@@ -132,9 +132,10 @@ pub(super) static EN: Tr = Tr {
     find_row_hint: "Click a hit to pin its surroundings open below — selectable, so it can be copied.",
     find_refresh: "Re-read",
     group_hint: "Enter the values as they are right now — First scan finds where they all sit close together and lists the first value's address. To narrow: change them in game, type the new numbers, and press Next scan. The offsets column shows where the other values sit; right-click a result to open it in the memory viewer.",
-    group_values_hint: "values, e.g. 100 50 12",
+    group_values_hint: "values, e.g. 100 50 30~31",
+    group_values_help: "A Float finds what rounds to it: 30 is 29.5…30.5. Write 30~31 to search exactly that range, for a game that drops decimals (30.9 shown as 30) or a number you only know roughly.",
     group_span: "within (bytes)",
-    group_range_note: "floats search as ranges:",
+    group_range_note: "searching for:",
     group_others_hint: "The other values, as offsets from this address — right-click it to see the whole struct in the memory viewer.",
 
     mem_view: "Memory",
