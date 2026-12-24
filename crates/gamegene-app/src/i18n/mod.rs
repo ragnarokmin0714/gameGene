@@ -48,6 +48,8 @@ pub struct Tr {
     pub sc_press: &'static str,
     pub sc_reset: &'static str,
     pub sc_hint: &'static str,
+    pub skip_read_only: &'static str,
+    pub skip_read_only_hint: &'static str,
 
     pub processes: &'static str,
     pub refresh: &'static str,
@@ -121,6 +123,19 @@ pub struct Tr {
     pub ptr_revalidate: &'static str,
     pub ptr_revalidate_hint: &'static str,
     pub ptr_adopt: &'static str,
+    /// A 32-bit game is attached: what does not work.
+    pub only_64: &'static str,
+    /// Finding a pinned value by the code that uses it: the button, then what the
+    /// entry's row says about it.
+    pub sig_make: &'static str,
+    pub sig_make_hint: &'static str,
+    pub sig_looking: &'static str,
+    pub sig_found: &'static str,
+    pub sig_lost: &'static str,
+    pub sig_waiting: &'static str,
+    pub sig_retry: &'static str,
+    pub sig_back: &'static str,
+    pub sig_back_hint: &'static str,
 
     pub find_search: &'static str,
     pub find_hint: &'static str,
@@ -310,6 +325,9 @@ pub struct Msg {
     pub attach_first: &'static str,
     pub attach_failed: fn(&str) -> String,
     pub detached: &'static str,
+    pub game_closed: fn(&str) -> String,
+    /// Any scan, search or look-up whose worker panicked.
+    pub job_crashed: &'static str,
 
     pub scan_reset: &'static str,
     pub scan_cancelled: &'static str,
@@ -353,6 +371,13 @@ pub struct Msg {
     pub ptr_none_left: fn(usize, u64) -> String,
     pub ptr_left: fn(usize, usize, u64) -> String,
     pub pinned: fn(&str) -> String,
+    pub sig_made: fn(&str) -> String,
+    /// Why an entry could not be found by its code, in its row.
+    pub sig_no_module: &'static str,
+    pub sig_no_reference: &'static str,
+    pub sig_not_unique: &'static str,
+    pub sig_no_match: &'static str,
+    pub sig_ambiguous: &'static str,
 
     pub write_failed: fn(&str) -> String,
     pub wrote: fn(&str, u64) -> String,

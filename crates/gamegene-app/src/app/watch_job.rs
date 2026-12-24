@@ -2,7 +2,7 @@
 //!
 //! The debug loop blocks — `WaitForDebugEvent` owns its thread for the whole
 //! life of the watch — so it cannot run on the UI thread the way a quick scan
-//! could. This mirrors [`crate::app::scan_job::ScanJob`]: the worker holds the
+//! could. Unlike a [`Job`](super::job::Job) it has no one result: the worker holds the
 //! platform loop, the UI drains hits from a channel each frame and folds them
 //! into a [`WatchLog`], and a shared [`WatchControl`] is the stop button.
 //!
@@ -10,10 +10,11 @@
 //! job constructs but reports itself unsupported, so the panel can render and
 //! explain rather than being compiled out.
 
-use std::sync::mpsc::{channel, Receiver};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
+use super::job::Crashed;
 use gamegene_core::watch::{WatchControl, WatchLog, WatchRequest};
 
 /// A live watch: the worker thread, the stop flag, and the drained log.
@@ -24,7 +25,7 @@ pub struct WatchJob {
     handle: Option<JoinHandle<()>>,
     /// Set when the worker exits — cleanly, or because the backend cannot run
     /// here. `Some` carries the reason to show; `None` means still running.
-    finished: Option<String>,
+    finished: Option<Result<String, Crashed>>,
 }
 
 /// What the worker streams back: a hit, or its terminal state.
@@ -103,16 +104,16 @@ impl WatchJob {
     /// Drain everything the worker has sent since last frame into the log.
     /// Call once per frame before reading [`log`](Self::log).
     pub fn pump(&mut self) {
-        while let Ok(msg) = self.rx.try_recv() {
-            match msg {
-                HitMsg::Hit { rip, thread_id } => self.log.record(rip, thread_id),
-                HitMsg::Done(reason) => {
-                    self.finished = Some(reason);
-                    if let Some(h) = self.handle.take() {
-                        let _ = h.join();
-                    }
-                }
+        while self.finished.is_none() {
+            match self.rx.try_recv() {
+                Ok(HitMsg::Hit { rip, thread_id }) => self.log.record(rip, thread_id),
+                Ok(HitMsg::Done(reason)) => self.finished = Some(Ok(reason)),
+                Err(TryRecvError::Disconnected) => self.finished = Some(Err(Crashed)),
+                Err(TryRecvError::Empty) => return,
             }
+        }
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
         }
     }
 
@@ -140,8 +141,10 @@ impl WatchJob {
 
     /// The terminal reason once finished: empty for a clean stop, otherwise the
     /// message to show. `None` while still running.
-    pub fn outcome(&self) -> Option<&str> {
-        self.finished.as_deref()
+    pub fn outcome(&self) -> Option<Result<&str, Crashed>> {
+        self.finished
+            .as_ref()
+            .map(|end| end.as_deref().map_err(|crashed| *crashed))
     }
 }
 

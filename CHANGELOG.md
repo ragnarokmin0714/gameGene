@@ -8,6 +8,36 @@ breaking changes).
 ## [Unreleased]
 
 ### Added
+- **A pinned value can survive a game update (*Survive updates* on a pinned
+  entry).** A pointer path survives a restart, but it starts from a fixed place in
+  the game's file, and an update moves that place. GameGene can now remember the
+  code that uses it: up to three short pieces, from different functions, with
+  everything a rebuild changes left blank. After an update it finds the same code
+  again, reads where the data is now, and the entry works without a new scan. This
+  happens by itself each time you attach.
+  - **A certain answer or none.** Every piece that is still there has to be there
+    exactly once, and all have to agree. Otherwise the entry says why, has no
+    address, and is neither written nor frozen: a guess would write to somebody
+    else's memory. *Back to path* turns it into a plain pinned entry again.
+  - **The code is only read**, with the reads a scan already uses. Nothing in the
+    game is changed and no new Windows call is needed for it.
+  - **What it cannot do**: Unity games running on Mono, which make their code while
+    they run; 32-bit games; and an update that rewrote that code or moved the value
+    inside its own record. Between released versions of GameGene itself it found 7
+    to 9 of every 10 places again, and never a wrong one where that could be checked.
+  - Tables with such an entry need this version or newer. All others are saved as
+    before, and older tables load as before.
+- **A choice to skip read-only memory (*Settings*), on by default.** A game cannot
+  change a value there without unlocking the memory first, and hardly any does, so
+  first scans of the *Value* and *Group* tabs leave it out: less to read, and fewer
+  results that only look like the value. Switch it off if a value never turns up.
+  The text search and the pointer scan still look everywhere.
+- **GameGene says when the game has closed.** The panel went on saying *Attached*
+  in green while every value turned into a dash. Now it lets go of the game within
+  a second or so, says what to do next, and refreshes the process list.
+- **GameGene says when a game is 32-bit.** Scanning, editing and freezing work
+  there, but its pointers are half as long, so pinning always came back empty
+  without a word about why. *Pin* is greyed out now, and the panel says why.
 - **A PlayerPrefs editor for Unity games (the *PlayerPrefs* window).** Some
   games keep gold, HP and the like as *text* in Unity's PlayerPrefs, which on
   Windows is the registry, and only turn it into a number for the instant they
@@ -191,6 +221,10 @@ breaking changes).
   same Toolhelp snapshot entry the module list already read, so no new call.
 
 ### Fixed
+- **Cancelling *Next scan* on the *Group* tab keeps the list.** It was emptied, and
+  all that was left was to start over. The progress bar moves there now, too.
+- **A scan or search that breaks down says so.** If its thread died the window
+  showed *Scanning…* until GameGene was restarted.
 - **Results are in view in a small window.** With the window near its smallest, the
   text and buttons above them left no room for the results of a group scan, or of a
   search with a hit pinned, in English and Japanese: something was found and nothing

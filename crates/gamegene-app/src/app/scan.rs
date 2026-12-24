@@ -94,7 +94,12 @@ impl GameGeneApp {
         // the last hunt would silently re-interpret the new results.
         self.scan.display_as = None;
         self.status = self.tr().scanning.into();
-        self.scan.job = Some(ScanJob::first(src, self.scan.value_type, compare));
+        self.scan.job = Some(ScanJob::first(
+            src,
+            self.scan.value_type,
+            compare,
+            self.skip_read_only,
+        ));
     }
 
     /// The range an exact scan for the float typed searches, to show beside it:
@@ -359,6 +364,12 @@ impl GameGeneApp {
         // on screen can go stale.
         self.scan.shown = None;
         let msg = &self.tr().msg;
+        let Ok(done) = done else {
+            // A narrowing pass took the candidates with it.
+            self.scan.settle_left = 0;
+            self.status = msg.job_crashed.into();
+            return;
+        };
         match done {
             JobDone::First(result) => {
                 if cancelling {
@@ -447,7 +458,7 @@ impl GameGeneApp {
         };
 
         self.status = self.tr().scanning.into();
-        self.find.job = Some(FindJob::start(
+        self.find.job = Some(FindJob::search(
             src,
             passes,
             gamegene_core::constants::MAX_RESULTS_DISPLAY,
@@ -466,6 +477,10 @@ impl GameGeneApp {
         };
         self.find.job = None;
         let msg = &self.tr().msg;
+        let Ok(done) = done else {
+            self.status = msg.job_crashed.into();
+            return;
+        };
         if cancelling {
             self.status = msg.scan_cancelled.into();
             return;
@@ -522,6 +537,7 @@ impl GameGeneApp {
             values,
             self.group.span,
             gamegene_core::constants::MAX_RESULTS_DISPLAY,
+            self.skip_read_only,
         ));
     }
 
@@ -541,7 +557,7 @@ impl GameGeneApp {
         self.status = self.tr().narrowing.into();
         self.group.job = Some(GroupJob::next(
             src,
-            std::mem::take(&mut self.group.results),
+            self.group.results.clone(),
             values,
             self.group.span,
         ));
@@ -554,7 +570,8 @@ impl GameGeneApp {
         self.status = self.tr().msg.scan_reset.into();
     }
 
-    /// Poll a running group scan; install results (or discard on cancel).
+    /// Poll a running group scan; install what it found, or keep the list there
+    /// is if it was cancelled or broke down.
     pub(super) fn poll_group_job(&mut self) {
         let Some(job) = self.group.job.as_mut() else {
             return;
@@ -565,13 +582,17 @@ impl GameGeneApp {
         };
         self.group.job = None;
         let msg = &self.tr().msg;
-        if cancelling {
-            self.status = msg.scan_cancelled.into();
-            // A cancelled first scan leaves nothing scanned; a cancelled rescan
-            // consumed the old results, so either way there is nothing to keep.
-            self.group.scanned = !self.group.results.is_empty();
-            return;
-        }
+        let done = match done {
+            _ if cancelling => {
+                self.status = msg.scan_cancelled.into();
+                return;
+            }
+            Ok(done) => done,
+            Err(_) => {
+                self.status = msg.job_crashed.into();
+                return;
+            }
+        };
         match done {
             GroupDone::First(hits, truncated) => {
                 self.group.results = hits;
@@ -987,8 +1008,7 @@ impl GameGeneApp {
             ui.add(egui::DragValue::new(&mut self.group.span).range(4..=65536));
         });
         // While a group scan runs on the worker thread, show the same progress
-        // bar as the value scan (determinate for the first scan, which reports a
-        // fraction across every value's sweep; indeterminate for the rescan).
+        // bar as the value scan.
         if let Some(job) = self.group.job.as_mut() {
             let label = match job.kind {
                 JobKind::First => tr.scanning,
@@ -1622,6 +1642,43 @@ mod tests {
         app.reset_scan();
         assert_eq!(app.status, app.tr().msg.scan_reset);
         assert!(app.scan.session.is_none());
+    }
+
+    /// A cancelled group rescan used to leave an empty list, and with it nothing
+    /// to scan again but everything. So would a worker that broke down.
+    #[test]
+    fn a_group_rescan_that_does_not_finish_keeps_the_list() {
+        let mut app = GameGeneApp::with_context(&egui::Context::default());
+        let hits = vec![GroupHit {
+            anchor: 0x10_000,
+            others: vec![],
+        }];
+        app.source = Some(Arc::new(MockMemory::new(0x10_000, 4096)));
+        app.group.query = "5 6".into();
+        app.group.scanned = true;
+        let wait = |app: &mut GameGeneApp| {
+            while app.group.job.is_some() {
+                app.poll_group_job();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+
+        app.group.results = hits.clone();
+        app.do_group_rescan();
+        app.group.job.as_mut().unwrap().request_cancel();
+        wait(&mut app);
+        assert!(app.group.results == hits && app.group.scanned);
+        assert_eq!(app.status, app.tr().msg.scan_cancelled);
+
+        app.group.job = Some(GroupJob::start(JobKind::Next, |_| panic!("on purpose")));
+        wait(&mut app);
+        assert!(app.group.results == hits && app.group.scanned);
+        assert_eq!(app.status, app.tr().msg.job_crashed);
+
+        // One that does finish still narrows.
+        app.do_group_rescan();
+        wait(&mut app);
+        assert!(app.group.results.is_empty());
     }
 
     /// A search runs beside the UI, lists what it found, and leaves the list

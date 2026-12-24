@@ -129,11 +129,11 @@ impl GameGeneApp {
         // reason (unsupported build, attach failure) as the panel error.
         if let Some(job) = &mut self.watch.job {
             job.pump();
-            if job.is_finished() {
-                if let Some(reason) = job.outcome() {
-                    if !reason.is_empty() {
-                        self.watch.error = Some(reason.to_string());
-                    }
+            match job.outcome() {
+                None | Some(Ok("")) => {}
+                Some(Ok(reason)) => self.watch.error = Some(reason.to_string()),
+                Some(Err(_)) => {
+                    self.watch.error = Some(self.lang.strings().msg.job_crashed.to_string());
                 }
             }
             // A watch streams hits continuously; keep repainting so the table

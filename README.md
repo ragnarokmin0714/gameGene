@@ -54,7 +54,8 @@ cargo build --release        # release binary at target/release/gamegene[.exe]
 cargo test  --workspace      # run the engine + cheat-table + backend tests
 ```
 
-GameGene targets **64-bit** processes.
+GameGene is a **64-bit** program for 64-bit games. In a 32-bit game scanning,
+editing and freezing work, and pinning does not.
 
 ---
 
@@ -212,12 +213,19 @@ A locator says *how to find the address again*:
 - **Pointer chain** — `[[[game.exe+base] + o1] + o2] + o3`. The robust option:
   it re-derives the address by following pointers, surviving restarts even when
   the value's allocation moves.
+- **Code** — a pointer chain whose start is found by the game's own code that uses
+  it. It survives small game *updates* as well, which move `game.exe+base`.
 
 Click **Pin** on a table entry to run a *pointer scan*: GameGene searches for
 pointer paths from a static module base to the entry's current address and lists
 them. One scan cannot tell a stable path from a coincidence, so restart the game,
 find the value again, enter its new address and press **Revalidate**; after a few
 rounds, press **Use this** on one that is left. The entry then survives restarts.
+
+Press **Survive updates** on a pinned entry to have it found by its code from then
+on, each time you attach. The code is only read. If an update changed too much, the
+entry says so and writes nothing. It works for native games and Unity games built
+with IL2CPP, not for Unity games on Mono.
 
 So the "avoid rescanning" workflow is: find it once → **Pin** it → next session,
 **Load** the table and **Apply** or **Freeze** without scanning again.

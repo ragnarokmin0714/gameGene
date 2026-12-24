@@ -198,7 +198,7 @@ impl GameGeneApp {
                 let src = self.source.as_deref();
                 let mut remove_id = None;
                 let mut apply_id = None;
-                let mut pin_id = None;
+                let mut ask = None;
                 let mut goto_addr = None;
                 let mut watch_addr = None;
 
@@ -249,20 +249,11 @@ impl GameGeneApp {
                                     ui.label(RichText::new("—").weak());
                                 }
                             });
-                            ui.horizontal(|ui| {
-                                // A pointer/module locator already survives restarts.
-                                let persistent =
-                                    !matches!(entry.locator, gamegene_core::Locator::Absolute(_));
-                                if persistent {
-                                    ui.label(RichText::new(tr.pin).weak());
-                                } else if ui
-                                    .small_button(tr.pin)
-                                    .on_hover_text(tr.pin_hint)
-                                    .clicked()
-                                {
-                                    pin_id = Some(entry.id);
-                                }
-                            });
+                            let row =
+                                by_code::locator_row(ui, tr, entry, &self.by_code, &self.attach);
+                            if let Some(asked) = row {
+                                ask = Some((entry.id, asked));
+                            }
                             ui.horizontal(|ui| {
                                 let current = src
                                     .and_then(|s| entry.read_current(s))
@@ -337,8 +328,8 @@ impl GameGeneApp {
                         }
                     }
                 }
-                if let Some(id) = pin_id {
-                    self.pin_entry(id);
+                if let Some((id, ask)) = ask {
+                    self.answer_locator_row(id, ask);
                 }
             });
     }
@@ -377,7 +368,7 @@ impl GameGeneApp {
         self.ptr.entry = Some(id);
         self.ptr.target_input = format!("{addr:X}");
         self.ptr.show = true;
-        self.ptr.job = Some(pointer_job::PointerJob::start(source, addr));
+        self.ptr.job = Some(pointer_job::PointerJob::to(source, addr));
     }
 
     /// Collect a finished pointer scan (if any) and install its results. Called
@@ -393,6 +384,10 @@ impl GameGeneApp {
         self.ptr.job = None;
 
         let msg = &self.tr().msg;
+        let Ok(done) = done else {
+            self.status = msg.job_crashed.into();
+            return;
+        };
         self.ptr.partial = done.cancelled;
         self.ptr.initial = done.paths.len();
         self.ptr.paths = done.paths;
@@ -552,6 +547,7 @@ impl GameGeneApp {
         let tr = self.tr();
         if let Some(entry) = self.cheats.table.get_mut(id) {
             entry.locator = path;
+            self.by_code.repinned(id);
             self.status = (tr.msg.pinned)(&entry.label);
         }
         self.ptr.show = false;
@@ -625,9 +621,7 @@ impl GameGeneApp {
         self.cheats.table = table;
         self.cheats.editing.clear();
         // Ids start over in each table, so these would point at a new entry.
-        if let Some(mut job) = self.ptr.job.take() {
-            job.request_cancel();
-        }
+        self.forget_by_code();
         self.ptr = PointerPanel::default();
         self.status = (self.tr().msg.loaded)(from);
         if thawed > 0 {

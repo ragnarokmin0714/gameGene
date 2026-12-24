@@ -9,6 +9,7 @@ use gamegene_core::group::{GroupHit, GroupQuery};
 use gamegene_core::hexview::{ascii_char, focus_on, interpret, selected_offset};
 use gamegene_core::pointer::revalidate;
 use gamegene_core::scan::{Compare, ResultFilter, ScanSession};
+use gamegene_core::signature::pattern_text;
 use gamegene_core::structure::{dissect, infer_fields, Field, StrideOptions};
 use gamegene_core::table::{CheatTable, Locator, TableEntry};
 use gamegene_core::value::{ScanValue, ValueType};
@@ -27,9 +28,11 @@ use crate::theme;
 use serde::{Deserialize, Serialize};
 
 mod array;
+mod by_code;
 mod chrome;
 mod find_job;
 mod freezer;
+mod job;
 mod memview;
 mod pointer_job;
 mod prefs;
@@ -42,7 +45,8 @@ mod watch;
 mod watch_job;
 
 use find_job::FindJob;
-use scan_job::{GroupDone, GroupJob, JobDone, JobKind, ScanJob};
+use job::JobKind;
+use scan_job::{GroupDone, GroupJob, JobDone, ScanJob};
 
 /// User-facing scan predicate choices.
 #[derive(Clone, Copy, PartialEq)]
@@ -189,12 +193,24 @@ enum ScanTab {
 }
 
 /// The slice of state saved between runs (via eframe's storage).
-#[derive(Serialize, Deserialize, Default)]
+#[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct Persisted {
     theme: ThemeChoice,
     lang: Lang,
     keys: KeyBindings,
+    skip_read_only: bool,
+}
+
+impl Default for Persisted {
+    fn default() -> Self {
+        Persisted {
+            theme: ThemeChoice::default(),
+            lang: Lang::default(),
+            keys: KeyBindings::default(),
+            skip_read_only: true,
+        }
+    }
 }
 
 /// Everything the single-value scan tab owns: what is being scanned for, the
@@ -360,8 +376,15 @@ struct Attach {
     /// The attached process. Not `selected_pid`, which is only the highlighted
     /// row and moves with a click.
     pid: Option<u32>,
+    /// The attached process is a 32-bit one, whose pointers are half as long as
+    /// the ones pinning looks for.
+    is_32: bool,
     /// The last attempt to attach was refused.
     failed: bool,
+    /// The game that was attached until it closed.
+    closed: Option<String>,
+    /// When the process was last looked after; see `look_after_process`.
+    checked: Option<Instant>,
     /// Pid and name of the last process attached to, kept after detaching: it
     /// is what the table's addresses belong to.
     last: Option<(u32, String)>,
@@ -488,6 +511,7 @@ pub struct GameGeneApp {
 
     attach: Attach,
     cheats: Cheats,
+    by_code: by_code::ByCode,
     scan: ScanPanel,
     group: GroupPanel,
     find: FindPanel,
@@ -509,6 +533,8 @@ pub struct GameGeneApp {
     applied_serif: Option<bool>,
     lang: Lang,
     keys: KeyBindings,
+    /// First scans leave out what a game cannot change; see `writable_only`.
+    skip_read_only: bool,
     show_settings: bool,
     /// Action whose shortcut is being re-bound (waiting for a key press).
     capturing: Option<Action>,
@@ -548,6 +574,7 @@ impl GameGeneApp {
                 ..Attach::default()
             },
             cheats: Cheats::default(),
+            by_code: by_code::ByCode::default(),
             scan: ScanPanel::default(),
             group: GroupPanel::default(),
             find: FindPanel::default(),
@@ -566,6 +593,7 @@ impl GameGeneApp {
             applied_serif: Some(false),
             lang: saved.lang,
             keys: saved.keys,
+            skip_read_only: saved.skip_read_only,
             show_settings: false,
             capturing: None,
             status: (saved.lang.strings().msg.ready)(BACKEND_NAME),
@@ -608,6 +636,9 @@ impl eframe::App for GameGeneApp {
         // foreground detection stay current.
         ctx.request_repaint_after(Duration::from_millis(REFRESH_INTERVAL_MS));
 
+        self.look_after_process();
+        self.tick_by_code();
+
         // Pick up a finished background scan (installs results or clears on
         // cancel). Kept before drawing so this frame shows the outcome.
         self.poll_scan_job();
@@ -644,6 +675,7 @@ impl eframe::App for GameGeneApp {
             theme: self.theme,
             lang: self.lang,
             keys: self.keys.clone(),
+            skip_read_only: self.skip_read_only,
         };
         eframe::set_value(storage, eframe::APP_KEY, &persisted);
     }
@@ -761,17 +793,32 @@ fn fmt_hms(d: Duration) -> String {
 /// The offsets are the whole content of a path — two candidates differing only
 /// in their last hop have to be told apart at a glance.
 fn describe_locator(loc: &Locator) -> String {
+    let path = |module: &str, base: &str, offsets: &[i64]| {
+        let hops: String = offsets.iter().map(|o| format!(" -> +{o:#X}")).collect();
+        format!("{module}+{base}{hops}")
+    };
     match loc {
+        Locator::Absolute(a) => format!("{a:#014X}"),
+        Locator::ModuleOffset { module, offset } => path(module, &format!("{offset:#X}"), &[]),
         Locator::Pointer {
             module,
             base_offset,
             offsets,
+        } => path(module, &format!("{base_offset:#X}"), offsets),
+        Locator::Signature {
+            module,
+            signatures,
+            offsets,
+            base_offset,
         } => {
-            let hops: Vec<String> = offsets.iter().map(|o| format!("+{o:#X}")).collect();
-            format!("{module}+{base_offset:#X} -> {}", hops.join(" -> "))
+            let base = base_offset.map_or("?".into(), |b| format!("{b:#X}"));
+            let code = signatures.iter().map(|s| pattern_text(&s.bytes));
+            let lines: Vec<String> = [path(module, &base, offsets)]
+                .into_iter()
+                .chain(code)
+                .collect();
+            lines.join("\n")
         }
-        Locator::Absolute(a) => format!("{a:#014X}"),
-        other => format!("{other:?}"),
     }
 }
 
@@ -924,6 +971,13 @@ mod tests {
             let loaded: Persisted = eframe::get_value(&saved, eframe::APP_KEY)
                 .expect("an old settings file must not be discarded");
             assert!(loaded.theme == theme && loaded.lang == Lang::ZhHant);
+
+            // One from before a setting existed gets that setting's default.
+            let (new, old) = (",skip_read_only:true", "");
+            assert!(saved.0.contains(new), "{}", saved.0);
+            saved.0 = saved.0.replace(new, old);
+            let loaded: Persisted = eframe::get_value(&saved, eframe::APP_KEY).unwrap();
+            assert!(loaded.skip_read_only && loaded.theme == theme);
         }
     }
 

@@ -5,9 +5,26 @@ Shipped changes are recorded in [CHANGELOG.md](CHANGELOG.md), not here.
 
 ## Next up — checks owed on 0.23.0 (needs the Windows machine)
 
+**[Open the checklist](https://claude.ai/artifact/MRunjSmiASAe5ePUu8RN5n)**: the
+checks below step by step, with pictures and buttons that remember each result
+(in Chinese). How every feature is used is in the
+[tutorial](https://claude.ai/artifact/3bpiDsvbCAf83oFXGX9e1L). Both pages are
+private: they open only for the maintainer, signed in to claude.ai.
+
 Nothing below can be verified on the headless dev box, and 0.23.0 final waits
 on what is not ticked. Ticked items were seen working on 0.23.0-rc.4
-(2026-12-24); the rest is for rc.6, which also changed the scan engine.
+(2026-12-24); the rest is for rc.7.
+
+**New in rc.7** (tested against simulated games only):
+
+- [ ] Pin a value, press *Survive updates*, save the table, restart the game,
+      attach and load the table: the entry finds its address by itself.
+- [ ] The same after a real update of the game, whenever one comes.
+- [ ] Close the game while attached: within a second or so GameGene says so.
+- [ ] A 32-bit game, if there is one at hand: the panel says so, *Pin* is grey,
+      and scanning works.
+- [ ] A value that was found before is still found with *Skip read-only memory*
+      on, and the first scan is faster with it than without.
 
 **Scanning** (new in rc.6, measured and tested on Linux only):
 
@@ -73,55 +90,44 @@ three together show which feature moves the count:
 - rc.1 `da30b4527c84940b10030c47e89e5a11a93b58a9646b1665e3ff1f1fa75ed6cc`
 
 rc.4 adds the registry calls of the PlayerPrefs window, and suspends threads to
-set their debug registers; if its count rises above rc.3's, those are why.
+set their debug registers; if its count rises above rc.3's, those are why. rc.7
+adds two questions about the attached process, whether it still runs and whether
+it is 32-bit.
 
 **Bring back** (never into the repo, it is copyrighted): a copy of the game's
 `Managed` folder to re-measure with, and one from a single-player Mono game that
 uses `ObscuredInt`, for *Obfuscated values* below.
 
-## After 0.23.0 — find an address by its code (signature, read-only)
+## Finding an address by its code — shipped, with its limits
 
-Planned for 0.24.0; not started. A pointer path survives a *restart*, but a game
-*update* often breaks it: the new build puts its static data somewhere else, so
-the `game.exe + offset` the path starts from is wrong. The code that uses that
-data usually changes less. A short run of its bytes, with the parts that vary
-left blank, finds the same instruction in the new build, and the instruction
-says where the data is now.
-
-The signature replaces only the start of a path; the offsets after it stay:
+*Survive updates* on a pinned entry (`gamegene-core::signature`,
+`Locator::Signature`) replaces the start of a pointer path, which a game update
+moves, by the code that refers to it. The offsets after it stay as they are:
 
 ```
-now      game.exe+0x1A2B3C0             → +0x30 → +0x58
-planned  48 8B 05 ?? ?? ?? ?? 48 85 C0  → +0x30 → +0x58
-                  └ where the static is, relative to the next instruction
+path       game.exe+0x1A2B3C0             → +0x30 → +0x58
+signature  48 8B 05 ?? ?? ?? ?? 48 85 C0  → +0x30 → +0x58
+                    └ where the static is, relative to the next instruction
 ```
 
-- **GameGene writes the signature, not the user.** From a path that survived
-  *Revalidate*, sweep that module for the 4-byte displacements that reach its
-  static address, take the bytes around each, blank what a rebuild changes, and
-  lengthen until it matches once in the module.
-- **Exactly one match, or no address.** With none or several, the entry says so
-  and is neither written nor frozen. Taking the first of several would write to
-  a stranger's memory.
-- **Look it up once per attach.** `Locator::resolve` keeps nothing between calls
-  and runs for every refresh and freeze tick; sweeping a module of 100 MB or
-  more there is out of the question. The result needs a cache that is dropped
-  on detach.
-- **The table format changes.** A new `Locator` variant needs a new
-  `TABLE_FORMAT_VERSION`, and `from_json` accepts only its own version today, so
-  it has to learn to read the old one first. It also parses the entries before
-  it looks at the version: an older GameGene will call the new file "not a
-  table" rather than "newer". Write the new version only when an entry needs it.
-- **Tests need no game.** Two `MockMemory` images of one "module", the second
-  with the code moved and the static elsewhere: the signature must reach the
-  value in both, `module + offset` only in the first.
+Decisions behind it:
 
-**Decide first: a disassembler or not.** Knowing which bytes to blank takes
-instruction boundaries. `iced-x86` gives them and is wanted for *Watchpoints* v2
-as well; without it, only the one displacement can be blanked safely, and the
-signature breaks on smaller changes.
+- **A certain answer or none.** Up to three signatures from different functions;
+  each that matches at all must match once, and all must agree. Taking the first
+  of several matches would write to a stranger's memory.
+- **Looked up once per attach, never saved.** Reading all of a module's code is
+  out of the question for every refresh and freeze tick, and the result is one
+  build's.
+- **`iced-x86` (decoder only) finds where instructions begin**, so branches and
+  addresses can be blanked whole. *Watchpoints* v2 wants it as well.
+- **Measured** on released Windows builds of GameGene as "old version" and "new
+  version", where `module + offset` failed for every address (2026-12-25). Global
+  pointers found again: 89 of 99 from rc.5 to rc.6, 67 of 96 from 0.22.0 to rc.6,
+  the rest reported as not found or ambiguous. Text constants, where the right
+  answer is known: 210 of 287 found, none of them wrong. A signature that also reaches backwards from the
+  instruction was judged not worth its complexity on these numbers.
 
-Limits to state in the UI rather than discover:
+Limits, which the UI states:
 
 - Only code that sits in a module: native games, and IL2CPP through
   `GameAssembly.dll`. Mono compiles its code at run time, outside any module.
@@ -416,16 +422,6 @@ save editor that knows any particular game.
 
 ## Platform / robustness
 
-- **Say when the game has closed.** The panel keeps saying *Attached* in green
-  and every value turns into a dash. Needs a "still running?" question on
-  `MemorySource`; on Windows `GetExitCodeProcess` answers it with the access the
-  handle already has.
-- **Say when the game is 32-bit.** Its pointers are four bytes, so a pointer scan
-  finds nothing, without a word about why.
-- **Skip read-only memory in a value scan.** `MemoryRegion::writable` is filled in
-  and nothing uses it. Leaving code and constants out would make the scan faster
-  and the list shorter; it has to be a choice, since a few games keep values in
-  pages they unlock only to write.
 - **Harden the release workflow**: run the tests before it publishes, build with
   `--locked`, pin the actions by commit.
 - macOS backend (`mach_vm_read_overwrite` / `mach_vm_write`) behind the

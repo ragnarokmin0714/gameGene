@@ -83,36 +83,54 @@ impl GameGeneApp {
         let mut start_capture = None;
         let mut reset = false;
 
+        let room = ctx.screen_rect().shrink(24.0).height() - 56.0;
         egui::Window::new(tr.settings)
             .open(&mut open)
             .resizable(false)
             .collapsible(false)
+            // Both, so that a height remembered from another window size, or from
+            // an older version, does not count.
+            .min_height(room)
+            .max_height(room)
             .show(ctx, |ui| {
-                ui.strong(tr.sc_title);
-                ui.label(RichText::new(tr.sc_hint).weak());
-                ui.add_space(4.0);
-                egui::Grid::new("shortcuts")
-                    .num_columns(3)
-                    .striped(true)
-                    .spacing([12.0, 6.0])
-                    .show(ui, |ui| {
-                        for action in Action::ALL {
-                            ui.label(action_label(tr, action));
-                            if self.capturing == Some(action) {
-                                ui.colored_label(egui::Color32::from_rgb(0, 122, 255), tr.sc_press);
-                            } else {
-                                ui.monospace(self.keys.get(action).label());
+                // As tall as what is in it, or as the room there is, and then it
+                // scrolls.
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.strong(tr.scan);
+                    ui.checkbox(&mut self.skip_read_only, tr.skip_read_only);
+                    // Wraps to the shortcuts below it rather than setting the width.
+                    ui.set_max_width(400.0);
+                    ui.label(RichText::new(tr.skip_read_only_hint).weak());
+                    ui.separator();
+                    ui.strong(tr.sc_title);
+                    ui.label(RichText::new(tr.sc_hint).weak());
+                    ui.add_space(4.0);
+                    egui::Grid::new("shortcuts")
+                        .num_columns(3)
+                        .striped(true)
+                        .spacing([12.0, 6.0])
+                        .show(ui, |ui| {
+                            for action in Action::ALL {
+                                ui.label(action_label(tr, action));
+                                if self.capturing == Some(action) {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(0, 122, 255),
+                                        tr.sc_press,
+                                    );
+                                } else {
+                                    ui.monospace(self.keys.get(action).label());
+                                }
+                                if ui.small_button(tr.sc_change).clicked() {
+                                    start_capture = Some(action);
+                                }
+                                ui.end_row();
                             }
-                            if ui.small_button(tr.sc_change).clicked() {
-                                start_capture = Some(action);
-                            }
-                            ui.end_row();
-                        }
-                    });
-                ui.separator();
-                if ui.button(tr.sc_reset).clicked() {
-                    reset = true;
-                }
+                        });
+                    ui.separator();
+                    if ui.button(tr.sc_reset).clicked() {
+                        reset = true;
+                    }
+                });
             });
 
         if let Some(a) = start_capture {
@@ -234,5 +252,65 @@ fn action_label(tr: &i18n::Tr, action: Action) -> &'static str {
         Action::FirstScan => tr.first_scan,
         Action::NextScan => tr.next_scan,
         Action::ResetScan => tr.reset,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{pos2, vec2, Event, Rect};
+
+    /// The last button of the settings is on screen as the window opens, and one
+    /// turn of the wheel away in the smallest one.
+    #[test]
+    fn everything_in_the_settings_can_be_reached() {
+        for lang in [Lang::En, Lang::ZhHant, Lang::Ja] {
+            let ctx = egui::Context::default();
+            let mut app = GameGeneApp::with_context(&ctx);
+            (app.lang, app.show_settings) = (lang, true);
+            let (skin, dark) = ThemeChoice::Light.resolve(false);
+            theme::apply(&ctx, skin, dark);
+            // In one go, as egui remembers a window's size.
+            let (large, small) = (crate::DEFAULT_WINDOW, crate::MIN_WINDOW);
+            for (size, scrolls) in [(small, true), (large, false), (small, true)] {
+                let screen = Rect::from_min_size(egui::Pos2::ZERO, size.into());
+                let mut shown = |events| {
+                    let input = egui::RawInput {
+                        screen_rect: Some(screen),
+                        events,
+                        ..Default::default()
+                    };
+                    let drawn = ctx.run(input, |ctx| app.settings_window(ctx)).shapes;
+                    drawn.iter().any(|s| match &s.shape {
+                        egui::Shape::Text(t) => {
+                            let text = t.galley.rect.translate(t.pos.to_vec2());
+                            t.galley.text() == lang.strings().sc_reset
+                                && screen.intersect(s.clip_rect).contains_rect(text)
+                        }
+                        _ => false,
+                    })
+                };
+                let mut last = false;
+                for _ in 0..4 {
+                    last = shown(vec![]);
+                }
+                if scrolls {
+                    let middle =
+                        ctx.memory(|m| m.area_rect(egui::Id::new(lang.strings().settings)));
+                    let at = middle.map_or(pos2(200.0, 200.0), |r| r.center());
+                    let wheel = Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: vec2(0.0, -400.0),
+                        modifiers: Default::default(),
+                    };
+                    shown(vec![Event::PointerMoved(at)]);
+                    shown(vec![wheel]);
+                    for _ in 0..60 {
+                        last = shown(vec![]);
+                    }
+                }
+                assert!(last, "{} at {size:?}", lang.strings().sc_reset);
+            }
+        }
     }
 }

@@ -30,6 +30,7 @@ impl GameGeneApp {
             }
         }
 
+        self.attach.is_32 = source.is_32_bit();
         self.source = Some(source);
         self.attach.pid = Some(pid);
         self.attach.name = format!("{name} ({pid})");
@@ -55,30 +56,26 @@ impl GameGeneApp {
         self.attach.name.clear();
         self.attach.game.clear();
         self.attach.failed = false;
+        self.attach.closed = None;
+        self.attach.is_32 = false;
+        self.forget_by_code();
 
-        if let Some(mut job) = self.scan.job.take() {
-            job.request_cancel();
-        }
+        // Dropping a job stops its work.
+        self.scan.job = None;
         self.scan.session = None;
         self.scan.settle_left = 0;
         self.scan.settle_next = None;
 
-        if let Some(mut job) = self.group.job.take() {
-            job.request_cancel();
-        }
+        self.group.job = None;
         self.group.results.clear();
         self.group.scanned = false;
 
-        if let Some(mut job) = self.find.job.take() {
-            job.request_cancel();
-        }
+        self.find.job = None;
         self.find.results.clear();
         self.find.pinned = None;
         self.find.pinned_text.clear();
 
-        if let Some(mut job) = self.ptr.job.take() {
-            job.request_cancel();
-        }
+        self.ptr.job = None;
         // Dropping the watch detaches its debugger.
         self.watch.job = None;
         self.watch.error = None;
@@ -88,6 +85,36 @@ impl GameGeneApp {
         self.dissect.fill_plan.clear();
         self.dissect.fill_backup.clear();
         self.cheats.pending_add = None;
+    }
+
+    /// About once a second, see whether the game is still there.
+    pub(super) fn look_after_process(&mut self) {
+        const EVERY: Duration = Duration::from_secs(1);
+        if self.attach.checked.is_some_and(|t| t.elapsed() < EVERY) {
+            return;
+        }
+        self.attach.checked = Some(Instant::now());
+        self.notice_a_closed_game();
+        self.retry_missing_modules();
+    }
+
+    /// A game that closed used to stay "attached": every read failed without a
+    /// word, and its values turned into dashes.
+    fn notice_a_closed_game(&mut self) {
+        if self.source.as_ref().is_none_or(|s| s.is_running()) {
+            return;
+        }
+        let (pid, game) = (self.attach.pid, self.attach.game.clone());
+        self.leave_process();
+        // Neither the list nor *Detect game* should offer what is gone.
+        self.attach.processes = list_processes();
+        self.attach.selected_pid = self.attach.selected_pid.filter(|p| Some(*p) != pid);
+        let gone = |p: &ProcessInfo| Some(p.pid) == pid;
+        if self.attach.last_foreground.as_ref().is_some_and(gone) {
+            self.attach.last_foreground = None;
+        }
+        self.status = (self.tr().msg.game_closed)(&game);
+        self.attach.closed = Some(game);
     }
 
     pub(super) fn process_panel(&mut self, ctx: &egui::Context) {
@@ -161,6 +188,12 @@ impl GameGeneApp {
                         egui::Color32::from_rgb(52, 199, 89),
                         format!("{}{}", tr.attached_prefix, self.attach.name),
                     );
+                    if self.attach.is_32 {
+                        ui.colored_label(ui.visuals().warn_fg_color, tr.only_64);
+                    }
+                } else if let Some(game) = &self.attach.closed {
+                    let text = (tr.msg.game_closed)(game);
+                    ui.colored_label(ui.visuals().warn_fg_color, text);
                 } else if self.attach.failed {
                     ui.colored_label(egui::Color32::from_rgb(255, 69, 58), tr.attach_failed);
                 }
@@ -233,6 +266,8 @@ pub(super) fn is_shell_process(name: &str) -> bool {
 mod tests {
     use super::*;
     use gamegene_core::mock::MockMemory;
+    use gamegene_core::{MemoryRegion, ModuleInfo};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     const BASE: u64 = 0x10_000;
 
@@ -299,6 +334,7 @@ mod tests {
             source.clone(),
             ValueType::I32,
             Compare::Unknown,
+            false,
         ));
         app.group.results = vec![GroupHit {
             anchor: BASE,
@@ -329,6 +365,104 @@ mod tests {
         assert!(app.cheats.pending_add.is_none());
         assert_eq!(app.ptr.paths.len(), 1, "narrowed across restarts");
         assert_eq!(app.attach.pid, Some(2));
+    }
+
+    /// A game whose memory is `mem`, for what a plain mock cannot be.
+    struct Game {
+        mem: MockMemory,
+        running: AtomicBool,
+        writable: bool,
+        is_32: bool,
+    }
+
+    impl Game {
+        fn new(writable: bool, is_32: bool) -> Arc<Game> {
+            Arc::new(Game {
+                mem: MockMemory::new(BASE, 4096),
+                running: AtomicBool::new(true),
+                writable,
+                is_32,
+            })
+        }
+    }
+
+    impl MemorySource for Game {
+        fn modules(&self) -> Vec<ModuleInfo> {
+            self.mem.modules()
+        }
+        fn regions(&self) -> Vec<MemoryRegion> {
+            let mut regions = self.mem.regions();
+            regions.iter_mut().for_each(|r| r.writable = self.writable);
+            regions
+        }
+        fn read(&self, addr: u64, buf: &mut [u8]) -> Result<usize, MemError> {
+            self.mem.read(addr, buf)
+        }
+        fn write(&self, addr: u64, data: &[u8]) -> Result<(), MemError> {
+            self.mem.write(addr, data)
+        }
+        fn is_running(&self) -> bool {
+            self.running.load(Ordering::Relaxed)
+        }
+        fn is_32_bit(&self) -> bool {
+            self.is_32
+        }
+    }
+
+    #[test]
+    fn a_game_that_closed_is_let_go_of() {
+        let mut app = GameGeneApp::with_context(&egui::Context::default());
+        let game = Game::new(true, false);
+        // A pid no system hands out, so the refreshed list cannot hold it.
+        let info = |pid| ProcessInfo {
+            pid,
+            name: "game.exe".into(),
+        };
+        app.attached(game.clone(), u32::MAX, "game.exe".into());
+        app.attach.selected_pid = Some(u32::MAX);
+        app.attach.last_foreground = Some(info(u32::MAX));
+        app.notice_a_closed_game();
+        assert!(app.source.is_some() && app.attach.closed.is_none());
+
+        game.running.store(false, Ordering::Relaxed);
+        app.notice_a_closed_game();
+        assert!(app.source.is_none() && app.attach.pid.is_none());
+        assert_eq!(app.attach.closed.as_deref(), Some("game.exe"));
+        assert_eq!(app.status, (app.tr().msg.game_closed)("game.exe"));
+        assert!(app.attach.selected_pid.is_none());
+        assert!(app.attach.last_foreground.is_none());
+
+        // Said until the next game, and only about the one that closed.
+        app.notice_a_closed_game();
+        assert!(app.attach.closed.is_some());
+        app.attach.last_foreground = Some(info(7));
+        app.attached(Game::new(true, true), 7, "game.exe".into());
+        assert!(app.attach.closed.is_none() && app.attach.is_32);
+        app.leave_process();
+        assert!(!app.attach.is_32 && app.attach.last_foreground.is_some());
+    }
+
+    /// Read-only memory is left out of a first scan unless the setting says
+    /// otherwise.
+    #[test]
+    fn a_first_scan_leaves_out_read_only_memory_when_told_to() {
+        for (writable, skip, found) in [
+            (false, true, false),
+            (false, false, true),
+            (true, true, true),
+        ] {
+            let mut app = GameGeneApp::with_context(&egui::Context::default());
+            assert!(app.skip_read_only, "the default");
+            app.skip_read_only = skip;
+            app.attached(Game::new(writable, false), 1, "game.exe".into());
+            app.scan.mode = ScanMode::Unknown;
+            app.do_first_scan();
+            while app.scan.job.is_some() {
+                app.poll_scan_job();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(app.scan.session.is_some(), found, "{writable} {skip}");
+        }
     }
 
     /// The highlighted row is whatever was clicked last; a debugger must never
