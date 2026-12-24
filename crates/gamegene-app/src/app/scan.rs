@@ -1005,8 +1005,8 @@ impl GameGeneApp {
                 }
             });
         }
-        // Live interpretation of the query: floats become v…v+1 ranges, so
-        // typing `12` immediately shows the `12…13` that will be searched.
+        // Live interpretation of the query: floats become ranges, so typing
+        // `12` immediately shows the `11.5…12.5` that will be searched.
         if let Ok(qs) = parse_group_query(tr, self.scan.value_type, &self.group.query) {
             if qs.iter().any(|q| matches!(q, GroupQuery::Range(..))) {
                 let ranges: Vec<String> = qs.iter().map(group_query_label).collect();
@@ -1281,17 +1281,15 @@ fn progress_row(
 
 /// Parse a group-scan query string: values separated by spaces or commas;
 /// brackets and parentheses are ignored, so a pasted `[ 100  50  12 ]` works.
-/// Float values match a `v…v+1` range (the HUD usually shows only the integer
-/// part, so the exact bits are unknowable); integers match exactly.
+/// Each means what it does in an exact value scan ([`Compare::shown_as`]): a
+/// float is whatever rounds to it, an integer only itself.
 fn parse_group_query(tr: &i18n::Tr, ty: ValueType, text: &str) -> Result<Vec<GroupQuery>, String> {
     text.split(|c: char| matches!(c, ',' | '[' | ']' | '(' | ')') || c.is_whitespace())
         .filter(|s| !s.is_empty())
-        .map(|tok| {
-            let v = parse_value(tr, ty, tok)?;
-            Ok(match v {
-                ScanValue::F32(_) | ScanValue::F64(_) => GroupQuery::Range(v, plus_one(v)),
-                _ => GroupQuery::Exact(v),
-            })
+        .map(|tok| match Compare::shown_as(ty, tok) {
+            Ok(Compare::Between(lo, hi)) => Ok(GroupQuery::Range(lo, hi)),
+            Ok(Compare::Exact(v)) => Ok(GroupQuery::Exact(v)),
+            _ => Err(not_a_value(tr, ty, tok)),
         })
         .collect()
 }
@@ -1678,16 +1676,38 @@ mod tests {
     }
 
     #[test]
-    fn group_query_floats_become_plus_one_ranges() {
+    fn group_query_floats_match_at_the_decimals_typed() {
         let qs = parse_group_query(Lang::En.strings(), ValueType::F32, "12 20.5").unwrap();
         assert_eq!(
             qs,
             vec![
-                GroupQuery::Range(ScanValue::F32(12.0), ScanValue::F32(13.0)),
-                GroupQuery::Range(ScanValue::F32(20.5), ScanValue::F32(21.5)),
+                GroupQuery::Range(ScanValue::F32(11.5), ScanValue::F32(12.5)),
+                GroupQuery::Range(ScanValue::F32(20.45), ScanValue::F32(20.55)),
             ]
         );
-        assert_eq!(group_query_label(&qs[0]), "12.0…13.0");
+        assert_eq!(group_query_label(&qs[0]), "11.5…12.5");
+    }
+
+    /// A number means the same in both tabs. HP shown as 30 was 29.6 in memory:
+    /// the value scan found it, the group scan searched 30…31.
+    #[test]
+    fn a_group_scan_finds_the_floats_an_exact_scan_does() {
+        let ctx = egui::Context::default();
+        let (mut app, _mem) = between_app(&ctx, &[29.6, 11.7]);
+        app.group.query = "30 12".into();
+        app.do_group_scan();
+        for _ in 0..1000 {
+            app.poll_group_job();
+            if app.group.job.is_none() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let hit = GroupHit {
+            anchor: BASE,
+            others: vec![BASE + 4],
+        };
+        assert_eq!(app.group.results, [hit]);
     }
 
     #[test]

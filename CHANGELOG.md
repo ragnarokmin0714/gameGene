@@ -16,6 +16,8 @@ breaking changes).
   box. Type more decimals to search closer. For a game that drops the decimals
   instead (30.9 shown as 30), *Between* still searches 30…31 with the second box
   empty. Integers are matched exactly, as before.
+- **A group scan reads a Float the same way**: 30 is now 29.5…30.5 there too, where
+  it was 30…31. The line under the box shows the ranges, as before.
 - **An unknown-value scan uses every core**, and so does narrowing it, up to the
   point where few enough candidates are left to list. On 2 GB with 8 cores (Linux)
   the first scan went from 0.9 to 0.3 seconds and *Unchanged* from 2.0 to 0.4,
