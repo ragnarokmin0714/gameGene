@@ -8,6 +8,14 @@ breaking changes).
 ## [0.24.0] - unreleased
 
 ### Changed
+- **An exact scan for a Float finds what the game rounds to that number.** A game
+  that shows 30 may hold 29.6 or 30.4, and only a value of exactly 30.0 used to
+  match, so the first scan could answer "0 matches" for a number in plain sight.
+  It now searches everything that rounds to what you typed, at the decimals you
+  typed: 30 is 29.5…30.5, 30.4 is 30.35…30.45. The range is shown beside the
+  box. Type more decimals to search closer. For a game that drops the decimals
+  instead (30.9 shown as 30), *Between* still searches 30…31 with the second box
+  empty. Integers are matched exactly, as before.
 - **An unknown-value scan uses every core**, and so does narrowing it, up to the
   point where few enough candidates are left to list. On 2 GB with 8 cores (Linux)
   the first scan went from 0.9 to 0.3 seconds and *Unchanged* from 2.0 to 0.4,

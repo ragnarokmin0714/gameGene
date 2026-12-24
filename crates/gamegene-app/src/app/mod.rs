@@ -777,7 +777,12 @@ fn describe_locator(loc: &Locator) -> String {
 
 /// Parse what was typed into a box, or say what is wrong with it.
 fn parse_value(tr: &i18n::Tr, ty: ValueType, text: &str) -> Result<ScanValue, String> {
-    ScanValue::parse(ty, text).map_err(|_| (tr.msg.not_a_value)(text.trim(), ty.label()))
+    ScanValue::parse(ty, text).map_err(|_| not_a_value(tr, ty, text))
+}
+
+/// Say that what was typed is not a value of this type.
+fn not_a_value(tr: &i18n::Tr, ty: ValueType, text: &str) -> String {
+    (tr.msg.not_a_value)(text.trim(), ty.label())
 }
 
 /// Why a read or write failed, to go into a message that already says which it

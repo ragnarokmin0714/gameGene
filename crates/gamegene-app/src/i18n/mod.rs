@@ -67,6 +67,8 @@ pub struct Tr {
     pub value_hint: &'static str,
     /// A scan was started with the value box, now marked red, still empty.
     pub need_value: &'static str,
+    /// Why an exact scan for a float shows a range next to the number.
+    pub rounded_hint: &'static str,
     pub first_scan: &'static str,
     pub next_scan: &'static str,
     pub settle: &'static str,

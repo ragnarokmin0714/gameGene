@@ -8,7 +8,10 @@ impl GameGeneApp {
     fn build_compare(&self) -> Result<Compare, String> {
         let parse = |t: &str| parse_value(self.tr(), self.scan.value_type, t);
         Ok(match self.scan.mode {
-            ScanMode::Exact => Compare::Exact(parse(&self.scan.value_text)?),
+            ScanMode::Exact => {
+                let (ty, text) = (self.scan.value_type, &self.scan.value_text);
+                Compare::shown_as(ty, text).map_err(|_| not_a_value(self.tr(), ty, text))?
+            }
             ScanMode::GreaterThan => Compare::GreaterThan(parse(&self.scan.value_text)?),
             ScanMode::LessThan => Compare::LessThan(parse(&self.scan.value_text)?),
             ScanMode::Between => {
@@ -92,6 +95,18 @@ impl GameGeneApp {
         self.scan.display_as = None;
         self.status = self.tr().scanning.into();
         self.scan.job = Some(ScanJob::first(src, self.scan.value_type, compare));
+    }
+
+    /// The range an exact scan for the float typed searches, to show beside it:
+    /// `29.5…30.5` for 30. `None` for an integer, which is searched as typed.
+    fn rounded_range(&self) -> Option<String> {
+        if self.scan.mode != ScanMode::Exact {
+            return None;
+        }
+        match Compare::shown_as(self.scan.value_type, &self.scan.value_text) {
+            Ok(Compare::Between(lo, hi)) => Some(format!("{}…{}", lo.display(), hi.display())),
+            _ => None,
+        }
     }
 
     /// Drop the candidates and start over. Not while a scan runs: it would
@@ -657,6 +672,9 @@ impl GameGeneApp {
                     let hint = self.upper_hint();
                     bar_label(ui, "…");
                     value_edit(ui, &mut self.scan.value2_text, &hint, false);
+                }
+                if let Some(range) = self.rounded_range() {
+                    bar_label(ui, RichText::new(range).weak()).on_hover_text(tr.rounded_hint);
                 }
             });
 
@@ -1395,6 +1413,38 @@ mod tests {
             (&app.scan.value_text[..], &app.scan.value2_text[..]),
             ("50", "")
         );
+    }
+
+    /// A game that shows 30 may hold 29.6 or 30.4, and an exact scan for 30
+    /// answered "0 matches" for both.
+    #[test]
+    fn an_exact_float_scan_finds_what_rounds_to_the_number_typed() {
+        let ctx = egui::Context::default();
+        let (mut app, mem) = between_app(&ctx, &[29.4, 29.6, 30.0, 30.4, 30.6]);
+        app.scan.mode = ScanMode::Exact;
+        app.scan.value_text = "30".into();
+        assert!(draw(&ctx, &mut app).0.contains(&"29.5…30.5".to_owned()));
+        app.do_first_scan();
+        assert_eq!(finish_scan(&mut app), [BASE + 4, BASE + 8, BASE + 12]);
+
+        // More decimals ask for more: the next scan is as fine as what is typed.
+        mem.poke(BASE + 4, &17.24f32.to_le_bytes());
+        mem.poke(BASE + 8, &17.26f32.to_le_bytes());
+        app.scan.value_text = "17.2".into();
+        app.do_next_scan();
+        assert_eq!(finish_scan(&mut app), [BASE + 4]);
+    }
+
+    #[test]
+    fn an_exact_integer_scan_stays_exact_and_shows_no_range() {
+        let ctx = egui::Context::default();
+        let (mut app, _mem) = between_app(&ctx, &[]);
+        app.scan.mode = ScanMode::Exact;
+        app.scan.value_type = ValueType::I32;
+        app.scan.value_text = "30".into();
+        let thirty = Compare::Exact(ScanValue::I32(30));
+        assert_eq!(app.build_compare(), Ok(thirty));
+        assert!(!(draw(&ctx, &mut app).0.iter()).any(|t| t.contains('…') && t.contains("30")));
     }
 
     #[test]

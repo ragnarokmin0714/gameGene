@@ -35,6 +35,7 @@ pub(super) static ZH: Tr = Tr {
     scan: "掃描",
     value_hint: "數值",
     need_value: "請先在標紅的欄位填入數字，再掃描。",
+    rounded_hint: "會找出所有四捨五入後等於這個數字的值：遊戲顯示 30，實際可能是 29.6 或 30.4。多打幾位小數，範圍就更小。如果遊戲是直接捨去小數（30.9 顯示成 30），請改用「介於」。",
     first_scan: "首次掃描",
     next_scan: "再次掃描",
     settle: "排除浮動",

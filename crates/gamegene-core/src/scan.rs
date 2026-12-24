@@ -50,6 +50,25 @@ pub enum Compare {
 }
 
 impl Compare {
+    /// Equal to the number in `text`, as far as `text` tells it.
+    ///
+    /// An integer is itself. A float is whatever rounds to `text` at the decimals
+    /// it has, both ends included: `30` is 29.5…30.5 and `30.4` is 30.35…30.45. A
+    /// game that shows 30 may hold 29.6, which [`Exact`](Self::Exact) never hits.
+    pub fn shown_as(ty: ValueType, text: &str) -> Result<Compare, ScanError> {
+        let exact = ScanValue::parse(ty, text)?;
+        if !matches!(ty, ValueType::F32 | ValueType::F64) {
+            return Ok(Compare::Exact(exact));
+        }
+        let decimals = decimals(text.trim());
+        let v = ScanValue::parse(ValueType::F64, text)?.as_f64();
+        let half = 0.5 * 10f64.powi(-(decimals as i32));
+        // By way of text, which rounds the bound to the decimals it has: as
+        // sums, 0.1 would end at 0.15000000000000002.
+        let bound = |x: f64| ScanValue::parse(ty, &format!("{x:.*}", decimals + 1));
+        Ok(Compare::Between(bound(v - half)?, bound(v + half)?))
+    }
+
     /// Whether this predicate references the previous scan's value and so
     /// cannot be used for a first scan.
     fn needs_previous(&self) -> Option<&'static str> {
@@ -82,6 +101,15 @@ impl Compare {
             }
         }
     }
+}
+
+/// How many decimals a parsable number has: 2 for `30.45`, 4 for `1.5e-3`.
+fn decimals(number: &str) -> usize {
+    let (digits, exponent) = number.split_once(['e', 'E']).unwrap_or((number, "0"));
+    let written = digits.split_once('.').map_or(0, |(_, d)| d.len() as i64);
+    let shift: i64 = exponent.parse().unwrap_or(0);
+    // Past this many, half a unit is far below what a float can tell apart.
+    written.saturating_sub(shift).clamp(0, 300) as usize
 }
 
 /// A view filter over a finished scan's candidates: an address window, a
@@ -1042,6 +1070,67 @@ mod tests {
         let values: Vec<_> = s.matches().iter().map(|m| m.previous).collect();
         let expected: Vec<_> = (1..=runs as i64).map(ScanValue::I64).collect();
         assert_eq!(values, expected);
+    }
+
+    #[test]
+    fn a_float_is_matched_at_the_decimals_it_is_typed_with() {
+        for (text, lo, hi) in [
+            ("30", "29.5", "30.5"),
+            (" 30. ", "29.5", "30.5"),
+            ("30.4", "30.35", "30.45"),
+            ("30.40", "30.395", "30.405"),
+            ("-1", "-1.5", "-0.5"),
+            ("0", "-0.5", "0.5"),
+            // A sum would make this 0.15000000000000002.
+            (".1", "0.05", "0.15"),
+            // Written with an exponent, still to the unit and no coarser.
+            ("1e3", "999.5", "1000.5"),
+            ("1.5e-3", "0.00145", "0.00155"),
+        ] {
+            for ty in [ValueType::F32, ValueType::F64] {
+                let v = |t| ScanValue::parse(ty, t).unwrap();
+                let got = Compare::shown_as(ty, text).unwrap();
+                assert_eq!(got, Compare::Between(v(lo), v(hi)), "{text}");
+                assert!(got.eval(v(text), None), "{text} is not in its own range");
+            }
+        }
+    }
+
+    /// Where half a unit is less than the type can tell apart, and at the ends
+    /// of its range.
+    #[test]
+    fn a_float_too_large_or_too_fine_for_a_range_still_matches_itself() {
+        let texts = [
+            "123456789012345678".to_owned(),
+            "0.1234567890123456789012345".to_owned(),
+            format!("{}", f32::MAX),
+            format!("{}", f32::MIN),
+            "1e-400".to_owned(),
+            format!("0.{}1", "0".repeat(400)),
+        ];
+        for text in &texts {
+            for ty in [ValueType::F32, ValueType::F64] {
+                let v = ScanValue::parse(ty, text).unwrap();
+                assert!(Compare::shown_as(ty, text).unwrap().eval(v, None), "{text}");
+            }
+        }
+        let max = format!("{}", f64::MAX);
+        let v = ScanValue::F64(f64::MAX);
+        let range = Compare::shown_as(ValueType::F64, &max).unwrap();
+        assert!(range.eval(v, None));
+        assert!(Compare::shown_as(ValueType::F32, &max).is_err());
+    }
+
+    #[test]
+    fn an_integer_is_matched_as_itself() {
+        let got = Compare::shown_as(ValueType::I32, " 30 ").unwrap();
+        assert_eq!(got, exact(30));
+        for bad in ["30.5", "", "3o"] {
+            assert!(Compare::shown_as(ValueType::I32, bad).is_err());
+        }
+        for bad in ["", "3o", "NaN", "inf"] {
+            assert!(Compare::shown_as(ValueType::F32, bad).is_err());
+        }
     }
 
     #[test]

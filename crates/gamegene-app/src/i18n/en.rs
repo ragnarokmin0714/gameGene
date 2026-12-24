@@ -35,6 +35,7 @@ pub(super) static EN: Tr = Tr {
     scan: "Scan",
     value_hint: "value",
     need_value: "Type a number in the box marked red, then scan again.",
+    rounded_hint: "Finds every number that rounds to the one you typed: a game that shows 30 may hold 29.6 or 30.4. Type more decimals to search closer. If the game drops the decimals instead (30.9 shown as 30), use Between.",
     first_scan: "First scan",
     next_scan: "Next scan",
     settle: "Drop moving",
