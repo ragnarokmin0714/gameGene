@@ -5,6 +5,14 @@ All notable changes to this project are documented here. The format is based on
 follows [Semantic Versioning](https://semver.org/) (0.x: minor bumps may include
 breaking changes).
 
+## [0.24.0] - unreleased
+
+### Changed
+- **An unknown-value scan uses every core**, and so does narrowing it, up to the
+  point where few enough candidates are left to list. On 2 GB with 8 cores (Linux)
+  the first scan went from 0.9 to 0.3 seconds and *Unchanged* from 2.0 to 0.4,
+  with the same results and no more memory.
+
 ## [Unreleased]
 
 ### Added

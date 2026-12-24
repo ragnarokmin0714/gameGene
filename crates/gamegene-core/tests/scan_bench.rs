@@ -61,9 +61,14 @@ fn first_scan_throughput() {
         .len()
     });
 
+    let mut unknown = None;
     throughput("unknown snapshot", size, || {
-        ScanSession::first_scan(&mem, ValueType::I32, gamegene_core::Compare::Unknown)
-            .unwrap()
-            .len()
+        let s = ScanSession::first_scan(&mem, ValueType::I32, gamegene_core::Compare::Unknown);
+        unknown.insert(s.unwrap()).len()
+    });
+    let mut unknown = unknown.unwrap();
+    throughput("unknown, then unchanged", size, || {
+        (unknown.next_scan(&mem, gamegene_core::Compare::Unchanged)).unwrap();
+        unknown.len()
     });
 }

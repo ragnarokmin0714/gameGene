@@ -24,6 +24,7 @@ use crate::process::{read_spans, MemorySource};
 use crate::value::{ScanValue, ValueType};
 use std::cmp::Ordering;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::Mutex;
 
 /// A comparison predicate applied to each candidate address.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -362,6 +363,14 @@ fn work_items(source: &dyn MemorySource) -> Vec<(u64, u64)> {
     items
 }
 
+/// How many threads to share `jobs` pieces of work between: one per core, but no
+/// more than there are pieces.
+fn worker_count(jobs: usize) -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(jobs.max(1))
+}
+
 /// Scan every readable slot with an absolute predicate, in parallel across the
 /// available cores, calling `emit` for each match to build a per-thread result
 /// of type `R`. Honors `control` (progress + cancel) and stops at `cap` total
@@ -387,10 +396,7 @@ where
         control.set_total(items.iter().map(|(_, len)| len).sum());
     }
 
-    let threads = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .min(items.len().max(1));
+    let threads = worker_count(items.len());
 
     let cursor = AtomicUsize::new(0);
     let count = AtomicUsize::new(0);
@@ -757,37 +763,19 @@ pub(crate) fn collect_addresses_with(
     (addrs, truncated)
 }
 
-/// First scan for `Unknown`: capture readable memory as contiguous byte runs. A
-/// run ends wherever a read fails, so every stored byte maps linearly to its
-/// address (`base + offset`), and at every [`SCAN_CHUNK_SIZE`], so narrowing
-/// needs a buffer of that size rather than one as large as the largest region.
-/// Serial: this is memory-bandwidth bound, not compute bound.
+/// First scan for `Unknown`: capture readable memory as contiguous byte runs, in
+/// address order. A run ends wherever a read fails, so every stored byte maps
+/// linearly to its address (`base + offset`), and at every [`SCAN_CHUNK_SIZE`],
+/// so narrowing needs buffers of that size rather than of the largest region.
 fn snapshot_regions(
     source: &dyn MemorySource,
     vt: ValueType,
     control: &ScanControl,
 ) -> Vec<Snapshot> {
-    let regions = source.regions();
-    control.set_total(regions.iter().map(|r| r.size).sum());
-    let mut snaps = Vec::new();
-    let mut buf = vec![0u8; SCAN_CHUNK_SIZE];
-
-    for region in regions {
-        let mut offset = 0u64;
-        while offset < region.size {
-            if control.is_cancelled() {
-                return snaps;
-            }
-            let want = (region.size - offset).min(SCAN_CHUNK_SIZE as u64) as usize;
-            let chunk = region.base + offset;
-            for span in read_spans(source, chunk, &mut buf[..want]) {
-                let at = chunk + span.start as u64;
-                snaps.push(Snapshot::new(at, buf[span].to_vec(), vt));
-            }
-            control.add_scanned(want as u64);
-            offset += want as u64;
-        }
-    }
+    let (mut snaps, _) = parallel_collect(source, control, usize::MAX, true, |buf, addr, out| {
+        out.push(Snapshot::new(addr, buf.to_vec(), vt));
+    });
+    snaps.sort_unstable_by_key(|s| s.base);
     snaps
 }
 
@@ -860,6 +848,9 @@ fn rescan_list(
 /// In place because the candidates can be nearly every slot — "unchanged" right
 /// after an unknown-value scan is — and a [`Match`] is six times the size of an
 /// `Int32`. Listing them made a scan of a 4 GB game need 32 GB.
+///
+/// Runs are independent of each other, so they are spread over the cores: one
+/// core reads and compares several times slower than memory can deliver.
 fn rescan_snapshot(
     source: &dyn MemorySource,
     vt: ValueType,
@@ -869,32 +860,40 @@ fn rescan_snapshot(
 ) {
     let size = vt.size();
     control.set_total(snaps.iter().map(|s| s.bytes.len() as u64).sum());
-    let mut buf = vec![0u8; SCAN_CHUNK_SIZE];
+    let threads = worker_count(snaps.len());
+    let queue = Mutex::new(snaps.iter_mut());
 
-    for snap in snaps.iter_mut() {
-        if control.is_cancelled() {
-            break;
+    let worker = || {
+        let mut buf = vec![0u8; SCAN_CHUNK_SIZE];
+        while !control.is_cancelled() {
+            let next = queue.lock().unwrap().next();
+            let Some(snap) = next else { break };
+            let now = &mut buf[..snap.bytes.len()];
+            let mut alive = vec![0u64; snap.alive.len()];
+            let mut count = 0;
+            for span in read_spans(source, snap.base, now) {
+                // Slots are counted from the start of the run.
+                let from = span.start.next_multiple_of(size).min(span.end);
+                let (now, before) = (&now[from..span.end], &snap.bytes[from..span.end]);
+                for_each_match(vt, compare, now, Some(before), |i| {
+                    let slot = (from + i) / size;
+                    let bit = snap.alive[slot / 64] & (1 << (slot % 64));
+                    alive[slot / 64] |= bit;
+                    count += usize::from(bit != 0);
+                });
+            }
+            // Whatever could not be read is stale here, and no longer alive.
+            snap.bytes.copy_from_slice(now);
+            snap.alive = alive;
+            snap.count = count;
+            control.add_scanned(snap.bytes.len() as u64);
         }
-        let now = &mut buf[..snap.bytes.len()];
-        let mut alive = vec![0u64; snap.alive.len()];
-        let mut count = 0;
-        for span in read_spans(source, snap.base, now) {
-            // Slots are counted from the start of the run.
-            let from = span.start.next_multiple_of(size).min(span.end);
-            let (now, before) = (&now[from..span.end], &snap.bytes[from..span.end]);
-            for_each_match(vt, compare, now, Some(before), |i| {
-                let slot = (from + i) / size;
-                let bit = snap.alive[slot / 64] & (1 << (slot % 64));
-                alive[slot / 64] |= bit;
-                count += usize::from(bit != 0);
-            });
+    };
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(worker);
         }
-        // Whatever could not be read is stale here, and no longer alive.
-        snap.bytes.copy_from_slice(now);
-        snap.alive = alive;
-        snap.count = count;
-        control.add_scanned(snap.bytes.len() as u64);
-    }
+    });
     snaps.retain(|s| s.count > 0);
 }
 
@@ -1006,6 +1005,43 @@ mod tests {
             assert_eq!(s.len(), 0x1000);
             assert_eq!(s.scan_count(), 1);
         }
+    }
+
+    /// The runs are captured and compared on several threads, which finish in
+    /// any order; the results list pages through them by address.
+    #[test]
+    fn an_unknown_scan_over_many_runs_covers_every_slot_in_address_order() {
+        let size = 5 * SCAN_WORK_ITEM as usize + 4096;
+        let mem = MockMemory::new(HEAP, size);
+        let control = ScanControl::new();
+        let mut s =
+            ScanSession::first_scan_with(&mem, ValueType::I64, Compare::Unknown, &control).unwrap();
+        assert_eq!(s.len(), size / 8);
+        assert_eq!(control.progress(), (size as u64, size as u64));
+        let Results::Snapshot(snaps) = &s.results else {
+            panic!("an unknown scan is a snapshot");
+        };
+        let mut at = HEAP;
+        for snap in snaps {
+            assert_eq!(snap.base, at);
+            at += snap.bytes.len() as u64;
+        }
+
+        // One change in every run, each to a value of its own.
+        let runs = size.div_ceil(SCAN_CHUNK_SIZE);
+        let changed: Vec<u64> = (0..runs)
+            .map(|r| HEAP + (r * SCAN_CHUNK_SIZE) as u64 + 8 * r as u64)
+            .collect();
+        for (r, &addr) in changed.iter().enumerate() {
+            mem.poke(addr, &(r as i64 + 1).to_le_bytes());
+        }
+        let control = ScanControl::new();
+        s.next_scan_with(&mem, Compare::Changed, &control).unwrap();
+        assert_eq!(control.progress(), (size as u64, size as u64));
+        assert_eq!(addresses(&s), changed);
+        let values: Vec<_> = s.matches().iter().map(|m| m.previous).collect();
+        let expected: Vec<_> = (1..=runs as i64).map(ScanValue::I64).collect();
+        assert_eq!(values, expected);
     }
 
     #[test]

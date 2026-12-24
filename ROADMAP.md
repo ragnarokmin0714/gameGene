@@ -401,10 +401,10 @@ save editor that knows any particular game.
 
 ## Performance
 
-- **Vectorize the compare loop (SIMD).** The scan is already parallel across
-  cores (`parallel_collect`, 0.14.0) and monomorphized per value type, so the
-  remaining win is per-core throughput. The byte/text finder already gets this
-  from `memchr`; the value scan does not.
+- **Vectorize the compare loop (SIMD)** — low value, measured 2026-12-24. On 2 GB
+  of another process, with 8 cores, an exact Int32 scan took 0.18 s and reading
+  the same memory without looking at it 0.13 s. The gap is all a faster
+  comparison can win. Measure again on Windows before starting.
 
 ## Platform / robustness
 
