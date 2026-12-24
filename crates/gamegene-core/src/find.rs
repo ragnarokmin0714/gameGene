@@ -168,37 +168,50 @@ pub fn find_pattern_with(
         .iter()
         .enumerate()
         .find_map(|(i, p)| Some((i, (*p)?)));
-    let mut buf = vec![0u8; SCAN_CHUNK_SIZE];
+    // Overlap by one byte less than the pattern, so a match across a chunk
+    // boundary is found, and found once.
+    sweep(source, plen - 1, control, &mut |base, bytes| {
+        matches_in(bytes, pattern, anchor, &mut |start| {
+            hits.push(base + start as u64);
+            hits.len() < max_results
+        });
+        hits.len() < max_results
+    });
+    hits
+}
 
+/// Read every region of `source` a chunk at a time and hand each readable part to
+/// `each` with its address, until it returns `false`. Successive chunks share
+/// `overlap` bytes, which must be fewer than [`SCAN_CHUNK_SIZE`].
+///
+/// One readable part at a time: a match across a gap would join bytes that are
+/// not neighbours.
+pub(crate) fn sweep(
+    source: &dyn MemorySource,
+    overlap: usize,
+    control: &ScanControl,
+    each: &mut dyn FnMut(u64, &[u8]) -> bool,
+) {
+    let mut buf = vec![0u8; SCAN_CHUNK_SIZE];
     for region in source.regions() {
         let mut offset = 0u64;
         while offset < region.size {
             if control.is_cancelled() {
-                return hits;
+                return;
             }
             let want = ((region.size - offset) as usize).min(SCAN_CHUNK_SIZE);
             let at = region.base + offset;
-            // Searched one readable part at a time: a match across a gap would
-            // join bytes that are not neighbours.
             for span in read_spans(source, at, &mut buf[..want]) {
-                let base = at + span.start as u64;
-                matches_in(&buf[span], pattern, anchor, &mut |start| {
-                    hits.push(base + start as u64);
-                    hits.len() < max_results
-                });
-                if hits.len() >= max_results {
-                    return hits;
+                if !each(at + span.start as u64, &buf[span]) {
+                    return;
                 }
             }
-            // Overlap the next chunk by one byte less than the pattern, so a
-            // match across the boundary is found, and found once.
             let last = offset + want as u64 >= region.size;
-            let step = if last { want } else { want - (plen - 1) };
+            let step = if last { want } else { want - overlap };
             control.add_scanned(step as u64);
             offset += step as u64;
         }
     }
-    hits
 }
 
 /// Call `hit` with the offset of every match in `window`, in order, until it

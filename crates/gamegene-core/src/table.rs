@@ -7,10 +7,14 @@
 //! Raw addresses only stay valid for one game run (ASLR moves everything on
 //! restart). To survive restarts, store the address as a [`Locator::ModuleOffset`]
 //! or [`Locator::Pointer`] chain, which is re-resolved against the live process.
+//! A game *update* moves the module offsets those start from; a
+//! [`Locator::Signature`] finds its start again from the code that uses it.
 
-use crate::constants::{POINTER_SIZE, TABLE_FORMAT_VERSION};
+use crate::constants::{POINTER_SIZE, TABLE_FORMAT_BASE, TABLE_FORMAT_VERSION};
 use crate::error::{MemError, TableError};
 use crate::process::MemorySource;
+use crate::scan::ScanControl;
+use crate::signature::{find_static, make_signatures, CodeSignature, SignatureError};
 use crate::value::{ScanValue, ValueType};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -66,6 +70,20 @@ pub enum Locator {
         base_offset: i64,
         offsets: Vec<i64>,
     },
+    /// A pointer chain whose start is found by the code that refers to it, so it
+    /// survives a game update that moves `base_offset`.
+    Signature {
+        module: String,
+        signatures: Vec<CodeSignature>,
+        offsets: Vec<i64>,
+        /// The `base_offset` found in the attached process, by
+        /// [`look_up`](Locator::look_up). It is one build's answer, so it is
+        /// never saved, and until it is there the entry has no address: looking
+        /// it up reads all of the module's code, which cannot happen on every
+        /// refresh and freeze tick.
+        #[serde(skip)]
+        base_offset: Option<i64>,
+    },
 }
 
 impl Locator {
@@ -82,22 +100,98 @@ impl Locator {
                 module,
                 base_offset,
                 offsets,
-            } => {
-                let base = src.module_base(module)?;
-                let mut addr = base.wrapping_add_signed(*base_offset);
-                if offsets.is_empty() {
-                    return read_pointer(src, addr);
-                }
-                // Dereference through all but the last offset...
-                addr = read_pointer(src, addr)?;
-                for off in &offsets[..offsets.len() - 1] {
-                    addr = read_pointer(src, addr.wrapping_add_signed(*off))?;
-                }
-                // ...then add the last offset without dereferencing.
-                Some(addr.wrapping_add_signed(offsets[offsets.len() - 1]))
-            }
+            } => follow(src, module, *base_offset, offsets),
+            Locator::Signature {
+                module,
+                base_offset,
+                offsets,
+                ..
+            } => follow(src, module, (*base_offset)?, offsets),
         }
     }
+
+    /// This pointer path, found by its code from now on. Reads the module's code
+    /// several times over, so not for the UI thread.
+    pub fn by_code(
+        &self,
+        src: &dyn MemorySource,
+        control: &ScanControl,
+    ) -> Result<Locator, SignatureError> {
+        let Locator::Pointer {
+            module,
+            base_offset,
+            offsets,
+        } = self
+        else {
+            return Err(SignatureError::NotAPath);
+        };
+        Ok(Locator::Signature {
+            module: module.clone(),
+            signatures: make_signatures(src, module, *base_offset, control)?,
+            offsets: offsets.clone(),
+            base_offset: Some(*base_offset),
+        })
+    }
+
+    /// The same locator with the start of its path found in this process. Only a
+    /// [`Locator::Signature`] has anything to look up.
+    pub fn look_up(
+        &self,
+        src: &dyn MemorySource,
+        control: &ScanControl,
+    ) -> Result<Locator, SignatureError> {
+        let mut found = self.clone();
+        if let Locator::Signature {
+            module,
+            signatures,
+            base_offset,
+            ..
+        } = &mut found
+        {
+            *base_offset = Some(find_static(src, module, signatures, control)?);
+        }
+        Ok(found)
+    }
+
+    /// Forget what [`look_up`](Self::look_up) found, as it is another process's.
+    pub fn forget(&mut self) {
+        if let Locator::Signature { base_offset, .. } = self {
+            *base_offset = None;
+        }
+    }
+
+    /// The plain pointer path a looked-up signature stands for, for going back
+    /// to one.
+    pub fn as_path(&self) -> Option<Locator> {
+        match self {
+            Locator::Signature {
+                module,
+                offsets,
+                base_offset: Some(base_offset),
+                ..
+            } => Some(Locator::Pointer {
+                module: module.clone(),
+                base_offset: *base_offset,
+                offsets: offsets.clone(),
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// Follow a pointer chain from `module + base_offset`.
+fn follow(src: &dyn MemorySource, module: &str, base_offset: i64, offsets: &[i64]) -> Option<u64> {
+    let start = src.module_base(module)?.wrapping_add_signed(base_offset);
+    let mut addr = read_pointer(src, start)?;
+    let Some((last, hops)) = offsets.split_last() else {
+        return Some(addr);
+    };
+    // Dereference through all but the last offset...
+    for off in hops {
+        addr = read_pointer(src, addr.wrapping_add_signed(*off))?;
+    }
+    // ...then add the last one without dereferencing.
+    Some(addr.wrapping_add_signed(*last))
 }
 
 fn read_pointer(src: &dyn MemorySource, addr: u64) -> Option<u64> {
@@ -175,7 +269,7 @@ pub struct CheatTable {
 impl Default for CheatTable {
     fn default() -> Self {
         CheatTable {
-            version: TABLE_FORMAT_VERSION,
+            version: TABLE_FORMAT_BASE,
             app_version: env!("CARGO_PKG_VERSION").to_owned(),
             game_hint: String::new(),
             entries: Vec::new(),
@@ -232,20 +326,36 @@ impl CheatTable {
         errors
     }
 
-    /// Serialize to pretty JSON.
+    /// Serialize to pretty JSON, in the oldest format that can hold it.
     pub fn to_json(&self) -> Result<String, TableError> {
-        Ok(serde_json::to_string_pretty(self)?)
+        let by_code = |e: &TableEntry| matches!(e.locator, Locator::Signature { .. });
+        let table = CheatTable {
+            version: if self.entries.iter().any(by_code) {
+                TABLE_FORMAT_VERSION
+            } else {
+                TABLE_FORMAT_BASE
+            },
+            ..self.clone()
+        };
+        Ok(serde_json::to_string_pretty(&table)?)
     }
 
     /// Parse from JSON, rejecting unknown format versions.
     pub fn from_json(json: &str) -> Result<CheatTable, TableError> {
-        let mut table: CheatTable = serde_json::from_str(json)?;
-        if table.version != TABLE_FORMAT_VERSION {
+        /// Read on its own first: a newer format can hold entries this build
+        /// cannot parse, and "newer" is a better answer than "not a table".
+        #[derive(Deserialize)]
+        struct Header {
+            version: u32,
+        }
+        let Header { version } = serde_json::from_str(json)?;
+        if !(TABLE_FORMAT_BASE..=TABLE_FORMAT_VERSION).contains(&version) {
             return Err(TableError::Version {
-                found: table.version,
+                found: version,
                 supported: TABLE_FORMAT_VERSION,
             });
         }
+        let mut table: CheatTable = serde_json::from_str(json)?;
         // Rebuild the id counter above the highest saved id.
         table.next_id = table.entries.iter().map(|e| e.id).max().unwrap_or(0) + 1;
         Ok(table)

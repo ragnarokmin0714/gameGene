@@ -186,11 +186,26 @@ pub fn group_rescan(
     queries: &[GroupQuery],
     span: u64,
 ) -> Vec<GroupHit> {
+    group_rescan_with(src, hits, queries, span, &ScanControl::new())
+}
+
+/// [`group_rescan`] with progress, counted in hits, and cancellation. A cancelled
+/// one returns the hits it had checked, so the caller keeps its own list instead.
+pub fn group_rescan_with(
+    src: &dyn MemorySource,
+    hits: &[GroupHit],
+    queries: &[GroupQuery],
+    span: u64,
+    control: &ScanControl,
+) -> Vec<GroupHit> {
+    control.set_total(hits.len() as u64);
     let Some((first, rest)) = queries.split_first() else {
         return Vec::new();
     };
     hits.iter()
+        .take_while(|_| !control.is_cancelled())
         .filter_map(|h| {
+            control.add_scanned(1);
             if h.others.len() != rest.len() || !first.holds_at(src, h.anchor) {
                 return None;
             }

@@ -14,18 +14,20 @@ use std::ffi::c_void;
 use std::sync::Mutex;
 use std::time::Instant;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, BOOL, HANDLE};
 use windows::Win32::System::Diagnostics::Debug::{ReadProcessMemory, WriteProcessMemory};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Module32FirstW, Module32NextW, Process32FirstW, Process32NextW,
     MODULEENTRY32W, PROCESSENTRY32W, TH32CS_SNAPMODULE, TH32CS_SNAPMODULE32, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Memory::{
-    VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE_READWRITE,
-    PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READWRITE, PAGE_WRITECOPY,
+    VirtualQueryEx, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE, PAGE_EXECUTE_READ,
+    PAGE_EXECUTE_READWRITE, PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READWRITE,
+    PAGE_WRITECOPY,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
+    GetExitCodeProcess, IsWow64Process, OpenProcess, PROCESS_QUERY_INFORMATION,
+    PROCESS_VM_OPERATION, PROCESS_VM_READ, PROCESS_VM_WRITE,
 };
 
 /// Decode a UTF-16 fixed array (NUL-terminated) into a String.
@@ -159,6 +161,7 @@ impl MemorySource for WindowsProcess {
                     base: mbi.BaseAddress as u64,
                     size: region_size as u64,
                     writable: is_writable(protect.0),
+                    executable: is_executable(protect.0),
                 });
             }
             // Advance past this region; guard against wraparound at the top.
@@ -257,6 +260,28 @@ impl MemorySource for WindowsProcess {
         }
         out
     }
+
+    fn is_running(&self) -> bool {
+        // What the exit code reads as until there is one.
+        const STILL_ACTIVE: u32 = 259;
+        let mut code = 0u32;
+        match unsafe { GetExitCodeProcess(self.handle, &mut code) } {
+            Ok(()) => code == STILL_ACTIVE,
+            Err(_) => true,
+        }
+    }
+
+    fn is_32_bit(&self) -> bool {
+        let mut wow64 = BOOL(0);
+        unsafe { IsWow64Process(self.handle, &mut wow64) }.is_ok() && wow64.as_bool()
+    }
+}
+
+/// Whether a page-protection constant permits running what is there.
+fn is_executable(protect: u32) -> bool {
+    let x =
+        PAGE_EXECUTE.0 | PAGE_EXECUTE_READ.0 | PAGE_EXECUTE_READWRITE.0 | PAGE_EXECUTE_WRITECOPY.0;
+    protect & x != 0
 }
 
 /// Whether a page-protection constant permits writing.

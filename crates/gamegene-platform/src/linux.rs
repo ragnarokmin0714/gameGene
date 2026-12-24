@@ -132,6 +132,29 @@ impl MemorySource for LinuxProcess {
         modules.sort_by_key(|m: &ModuleInfo| m.base);
         modules
     }
+
+    fn is_running(&self) -> bool {
+        match fs::read_to_string(format!("/proc/{}/stat", self.pid)) {
+            Ok(stat) => !has_ended(&stat),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
+    }
+
+    fn is_32_bit(&self) -> bool {
+        let mut head = [0u8; 5];
+        // The fifth byte of an ELF file is its class; 1 is 32-bit.
+        fs::File::open(format!("/proc/{}/exe", self.pid))
+            .and_then(|f| f.read_exact_at(&mut head, 0))
+            .is_ok_and(|()| head.starts_with(b"\x7FELF") && head[4] == 1)
+    }
+}
+
+/// Whether a `/proc/<pid>/stat` line is of a process that has ended and only
+/// waits for its parent to notice. The state follows the name, which is in
+/// brackets and can hold brackets and spaces of its own.
+fn has_ended(stat: &str) -> bool {
+    let state = stat.rsplit_once(')').map(|(_, rest)| rest.trim_start());
+    state.is_some_and(|s| s.starts_with(['Z', 'X']))
 }
 
 /// Pathname column of a maps line. Fields 1–5 are single-space separated; the
@@ -157,6 +180,7 @@ fn parse_maps_line(line: &str) -> Option<MemoryRegion> {
         base,
         size: end.saturating_sub(base),
         writable: perms.as_bytes().get(1) == Some(&b'w'),
+        executable: perms.as_bytes().get(2) == Some(&b'x'),
     })
 }
 
@@ -175,8 +199,19 @@ mod tests {
         assert!(!r.writable);
 
         let w = parse_maps_line("400000-401000 rw-p 00000000 08:01 123 /usr/bin/game").unwrap();
-        assert!(w.writable);
+        assert!(w.writable && !w.executable);
         assert_eq!(w.size, 0x1000);
+
+        let x = parse_maps_line("401000-402000 r-xp 00001000 08:01 123 /usr/bin/game").unwrap();
+        assert!(x.executable && !x.writable);
+    }
+
+    #[test]
+    fn an_ended_process_is_told_from_one_with_an_odd_name() {
+        assert!(!has_ended("12 (game) S 1 12 12 0"));
+        assert!(!has_ended("12 (a) Z (b) R 1 12 12 0"));
+        assert!(has_ended("12 (game) Z 1 12 12 0"));
+        assert!(!has_ended(""));
     }
 
     #[test]

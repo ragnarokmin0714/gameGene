@@ -68,6 +68,7 @@ impl MemorySource for MockMemory {
             base: self.base,
             size,
             writable: self.writable,
+            executable: true,
         }]
     }
 

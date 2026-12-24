@@ -18,6 +18,8 @@ pub struct MemoryRegion {
     pub size: u64,
     /// Whether the region is writable (candidate for edits).
     pub writable: bool,
+    /// Whether the region holds code, which is where a signature is looked for.
+    pub executable: bool,
 }
 
 /// A loaded module (executable / library) image in the target.
@@ -69,6 +71,63 @@ pub trait MemorySource: Send + Sync {
     /// anchor addresses. Defaults to empty (no module info available).
     fn modules(&self) -> Vec<ModuleInfo> {
         Vec::new()
+    }
+
+    /// Whether the process is still there. `true` when the system cannot say:
+    /// taking a live game for a closed one would drop everything found in it.
+    fn is_running(&self) -> bool {
+        true
+    }
+
+    /// Whether the process is a 32-bit one. Its values scan like any other's,
+    /// but its pointers are half of [`POINTER_SIZE`](crate::constants::POINTER_SIZE).
+    fn is_32_bit(&self) -> bool {
+        false
+    }
+}
+
+/// A process seen through the regions `keep` accepts, and otherwise unchanged:
+/// what a scan sweeps is whatever [`MemorySource::regions`] lists.
+pub(crate) struct Narrowed<'a, F> {
+    pub source: &'a dyn MemorySource,
+    /// The part of a region to sweep, or `None` to leave it out.
+    pub keep: F,
+}
+
+impl<F: Fn(MemoryRegion) -> Option<MemoryRegion> + Send + Sync> MemorySource for Narrowed<'_, F> {
+    fn regions(&self) -> Vec<MemoryRegion> {
+        (self.source.regions().into_iter())
+            .filter_map(&self.keep)
+            .collect()
+    }
+    fn read(&self, addr: u64, buf: &mut [u8]) -> Result<usize, MemError> {
+        self.source.read(addr, buf)
+    }
+    fn write(&self, addr: u64, data: &[u8]) -> Result<(), MemError> {
+        self.source.write(addr, data)
+    }
+    fn module_base(&self, name: &str) -> Option<u64> {
+        self.source.module_base(name)
+    }
+    fn modules(&self) -> Vec<ModuleInfo> {
+        self.source.modules()
+    }
+    fn is_running(&self) -> bool {
+        self.source.is_running()
+    }
+    fn is_32_bit(&self) -> bool {
+        self.source.is_32_bit()
+    }
+}
+
+/// The process without its read-only memory: code, constants, mapped files. A
+/// value the game changes is not there, so a scan is faster and its list
+/// shorter without it — except in the few games that keep a value in a page they
+/// unlock only to write, which is why this is a choice.
+pub fn writable_only(source: &dyn MemorySource) -> impl MemorySource + '_ {
+    Narrowed {
+        source,
+        keep: |r: MemoryRegion| r.writable.then_some(r),
     }
 }
 
@@ -201,6 +260,7 @@ pub(crate) mod atomic {
                 base: self.0.base,
                 size: self.0.data.read().unwrap().len() as u64,
                 writable: true,
+                executable: true,
             }]
         }
 
@@ -242,6 +302,7 @@ pub(crate) mod atomic {
                     base: self.base + r.start,
                     size: r.end - r.start,
                     writable: true,
+                    executable: true,
                 })
                 .collect()
         }

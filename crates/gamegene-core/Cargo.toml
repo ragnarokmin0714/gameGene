@@ -10,6 +10,9 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 # SIMD substring/byte search for the pattern (AOB / text) finder.
 memchr = "2"
+# Where one x86 instruction ends and which of its bytes are an address, to write
+# a code signature. The decoder only: nothing here assembles or runs code.
+iced-x86 = { version = "1.22", default-features = false, features = ["std", "decoder"] }
 
 [lints.rust]
 unsafe_code = "forbid"

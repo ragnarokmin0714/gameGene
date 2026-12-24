@@ -72,9 +72,13 @@ pub const SETTLE_PASSES: u8 = 4;
 /// per-frame-recomputed value is caught changing at least once.
 pub const SETTLE_INTERVAL_MS: u64 = 250;
 
-/// On-disk format version for cheat tables. Bump when the schema changes so
-/// older files can be migrated or rejected with a clear message.
-pub const TABLE_FORMAT_VERSION: u32 = 1;
+/// Newest cheat-table format this build reads. Bump when the schema changes, so
+/// that a file from a newer build is refused with a clear message.
+pub const TABLE_FORMAT_VERSION: u32 = 2;
+
+/// The format of a table that holds nothing newer than format 1 did. Written
+/// whenever that is enough, so builds from before 0.23.0 can still open it.
+pub const TABLE_FORMAT_BASE: u32 = 1;
 
 /// Pointer width assumed when dereferencing pointer chains. GameGene targets
 /// 64-bit games; 32-bit support would key this off the target process.
