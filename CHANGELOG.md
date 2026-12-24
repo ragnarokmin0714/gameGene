@@ -5,35 +5,6 @@ All notable changes to this project are documented here. The format is based on
 follows [Semantic Versioning](https://semver.org/) (0.x: minor bumps may include
 breaking changes).
 
-## [0.24.0] - unreleased
-
-### Changed
-- **An exact scan for a Float finds what the game rounds to that number.** A game
-  that shows 30 may hold 29.6 or 30.4, and only a value of exactly 30.0 used to
-  match, so the first scan could answer "0 matches" for a number in plain sight.
-  It now searches everything that rounds to what you typed, at the decimals you
-  typed: 30 is 29.5…30.5, 30.4 is 30.35…30.45. The range is shown beside the
-  box. Type more decimals to search closer. For a game that drops the decimals
-  instead (30.9 shown as 30), *Between* still searches 30…31 with the second box
-  empty. Integers are matched exactly, as before.
-- **A group scan reads a Float the same way**: 30 is now 29.5…30.5 there too, where
-  it was 30…31. The line under the box shows what is searched, as before.
-- **A group scan takes ranges**: `30~31 12` is one value from 30 to 31 beside a 12,
-  for floats and integers alike. This is how to search a game that drops decimals,
-  or a number you only know roughly.
-- **An unknown-value scan uses every core**, and so does narrowing it, up to the
-  point where few enough candidates are left to list. On 2 GB with 8 cores (Linux)
-  the first scan went from 0.9 to 0.3 seconds and *Unchanged* from 2.0 to 0.4,
-  with the same results and no more memory.
-
-### Fixed
-- **Results are in view in a small window.** With the window near its smallest, the
-  text and buttons above them left no room for the results of a group scan, or of a
-  search with a hit pinned, in English and Japanese: something was found and nothing
-  was shown. The group tab now explains only the step you are at, and the find tab
-  drops its introduction while a hit is pinned. *+ Table* at the end of a row is no
-  longer cut off; where it does not fit it is a *+*.
-
 ## [Unreleased]
 
 ### Added
@@ -177,6 +148,23 @@ breaking changes).
     writing, stops, and checks the process lives on.
 
 ### Changed
+- **An exact scan for a Float finds what the game rounds to that number.** A game
+  that shows 30 may hold 29.6 or 30.4, and only a value of exactly 30.0 used to
+  match, so the first scan could answer "0 matches" for a number in plain sight.
+  It now searches everything that rounds to what you typed, at the decimals you
+  typed: 30 is 29.5…30.5, 30.4 is 30.35…30.45. The range is shown beside the
+  box. Type more decimals to search closer. For a game that drops the decimals
+  instead (30.9 shown as 30), *Between* still searches 30…31 with the second box
+  empty. Integers are matched exactly, as before.
+- **A group scan reads a Float the same way**: 30 is now 29.5…30.5 there too, where
+  it was 30…31. The line under the box shows what is searched, as before.
+- **A group scan takes ranges**: `30~31 12` is one value from 30 to 31 beside a 12,
+  for floats and integers alike. This is how to search a game that drops decimals,
+  or a number you only know roughly.
+- **An unknown-value scan uses every core**, and so does narrowing it, up to the
+  point where few enough candidates are left to list. On 2 GB with 8 cores (Linux)
+  the first scan went from 0.9 to 0.3 seconds and *Unchanged* from 2.0 to 0.4,
+  with the same results and no more memory.
 - **The empty results list says what to do next**, instead of "not scanned yet":
   how to attach, then how to scan. *Detect game* is now *Detect and attach* and
   stands out until something is attached, because that is what it always did;
@@ -203,6 +191,12 @@ breaking changes).
   same Toolhelp snapshot entry the module list already read, so no new call.
 
 ### Fixed
+- **Results are in view in a small window.** With the window near its smallest, the
+  text and buttons above them left no room for the results of a group scan, or of a
+  search with a hit pinned, in English and Japanese: something was found and nothing
+  was shown. The group tab now explains only the step you are at, and the find tab
+  drops its introduction while a hit is pinned. *+ Table* at the end of a row is no
+  longer cut off; where it does not fit it is a *+*.
 - **Headings were invisible on the light themes.** Panel titles and table
   headers were drawn white on white. Selected tabs and rows, blue on blue in
   the dark theme, are readable now too. A test checks the contrast of every

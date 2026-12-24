@@ -7,7 +7,15 @@ Shipped changes are recorded in [CHANGELOG.md](CHANGELOG.md), not here.
 
 Nothing below can be verified on the headless dev box, and 0.23.0 final waits
 on what is not ticked. Ticked items were seen working on 0.23.0-rc.4
-(2026-12-24); the rest is for the next pre-release.
+(2026-12-24); the rest is for rc.6, which also changed the scan engine.
+
+**Scanning** (new in rc.6, measured and tested on Linux only):
+
+- [ ] An unknown-value scan, then *Unchanged* and *Decreased*, still ends at the
+      right address, and is faster than in rc.5.
+- [ ] An exact Float scan finds a number shown without its decimals, and the next
+      scan narrows it. The grey range beside the box matches what was typed.
+- [ ] A group scan with a range (`30~31 12`) finds the group.
 
 **PlayerPrefs window**, on a Unity game that keeps its stats there:
 
