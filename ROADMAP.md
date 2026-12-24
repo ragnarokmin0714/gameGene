@@ -71,6 +71,64 @@ set their debug registers; if its count rises above rc.3's, those are why.
 `Managed` folder to re-measure with, and one from a single-player Mono game that
 uses `ObscuredInt`, for *Obfuscated values* below.
 
+## After 0.23.0 — find an address by its code (signature, read-only)
+
+Planned for 0.24.0; not started. A pointer path survives a *restart*, but a game
+*update* often breaks it: the new build puts its static data somewhere else, so
+the `game.exe + offset` the path starts from is wrong. The code that uses that
+data usually changes less. A short run of its bytes, with the parts that vary
+left blank, finds the same instruction in the new build, and the instruction
+says where the data is now.
+
+The signature replaces only the start of a path; the offsets after it stay:
+
+```
+now      game.exe+0x1A2B3C0             → +0x30 → +0x58
+planned  48 8B 05 ?? ?? ?? ?? 48 85 C0  → +0x30 → +0x58
+                  └ where the static is, relative to the next instruction
+```
+
+- **GameGene writes the signature, not the user.** From a path that survived
+  *Revalidate*, sweep that module for the 4-byte displacements that reach its
+  static address, take the bytes around each, blank what a rebuild changes, and
+  lengthen until it matches once in the module.
+- **Exactly one match, or no address.** With none or several, the entry says so
+  and is neither written nor frozen. Taking the first of several would write to
+  a stranger's memory.
+- **Look it up once per attach.** `Locator::resolve` keeps nothing between calls
+  and runs for every refresh and freeze tick; sweeping a module of 100 MB or
+  more there is out of the question. The result needs a cache that is dropped
+  on detach.
+- **The table format changes.** A new `Locator` variant needs a new
+  `TABLE_FORMAT_VERSION`, and `from_json` accepts only its own version today, so
+  it has to learn to read the old one first. It also parses the entries before
+  it looks at the version: an older GameGene will call the new file "not a
+  table" rather than "newer". Write the new version only when an entry needs it.
+- **Tests need no game.** Two `MockMemory` images of one "module", the second
+  with the code moved and the static elsewhere: the signature must reach the
+  value in both, `module + offset` only in the first.
+
+**Decide first: a disassembler or not.** Knowing which bytes to blank takes
+instruction boundaries. `iced-x86` gives them and is wanted for *Watchpoints* v2
+as well; without it, only the one displacement can be blanked safely, and the
+signature breaks on smaller changes.
+
+Limits to state in the UI rather than discover:
+
+- Only code that sits in a module: native games, and IL2CPP through
+  `GameAssembly.dll`. Mono compiles its code at run time, outside any module.
+- A rewritten function, or a changed offset further down the path, still breaks
+  it. It survives small updates, not all of them.
+- Protected executables (Denuvo and the like) may not have readable, stable code
+  to match. Then there is no match, and that is the answer; see *Not an
+  anti-cheat bypass*.
+
+**Rejected: patching or hooking the code that was found.** It is what most
+trainers do with a signature — change the instruction that subtracts HP, or make
+it record the player's address. It is code injection, which stays out. Here the
+code is only read, through the memory reads a scan already uses: no new Windows
+API for an antivirus to weigh.
+
 ## Memory-editing story (item / move lists) — shipped
 
 The pieces for bulk item/move editing are now in: the memory viewer (hex view),
