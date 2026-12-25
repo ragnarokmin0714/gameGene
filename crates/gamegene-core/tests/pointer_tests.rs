@@ -135,3 +135,35 @@ fn a_cancelled_scan_stops_and_returns_a_valid_partial() {
     assert!(total > 0, "the sweep set a progress total");
     assert!(done <= total);
 }
+
+/// The search went as deep as it could first and stopped at 16 paths, so with
+/// that many detours the direct one was not in the list at all.
+#[test]
+fn the_shortest_paths_come_first_however_many_long_ones_there_are() {
+    let mem = MockMemory::new(BASE, 0x20000).with_module_range("game.exe", BASE, 0x4000);
+    let target = BASE + 0x10000;
+    let direct = |at: u64, offset: u64| mem.poke(BASE + at, &(target - offset).to_le_bytes());
+    direct(0x100, 0x10);
+    direct(0x108, 0x300);
+    for i in 0..40 {
+        let heap = BASE + 0x4000 + i * 0x400;
+        mem.poke(heap, &(target - 0x200).to_le_bytes());
+        mem.poke(BASE + 0x1000 + i * 8, &heap.to_le_bytes());
+    }
+
+    let paths = pointer_scan(&mem, target, PointerScanOptions::default());
+    let shape: Vec<_> = (paths.iter())
+        .map(|p| match p {
+            Locator::Pointer {
+                base_offset,
+                offsets,
+                ..
+            } => (*base_offset, offsets.len()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(shape[..2], [(0x100, 1), (0x108, 1)]);
+    assert_eq!(shape.len(), 16);
+    assert!(shape[2..].iter().all(|(_, hops)| *hops == 2));
+    assert!(paths.iter().all(|p| p.resolve(&mem) == Some(target)));
+}

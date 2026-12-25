@@ -231,6 +231,9 @@ breaking changes).
   value broke the scan down, and everything found so far was gone. The type is now
   fixed until *Reset*; *Show as* still reads the results as any other. The *Group*
   tab has a type of its own, so choosing one there leaves the value scan alone.
+- ***Pin* lists the shortest pointer paths first.** It followed long chains before
+  short ones and stopped at 16, so where a game had many of them the direct path,
+  the likeliest to last, was never looked at.
 - **A save that fails no longer costs the old table.** Saving over a file emptied it
   first, so a full disk in the middle left neither the old table nor the new one.
 - **A saved cheat table can always be opened again.** An entry added as Float where

@@ -99,8 +99,12 @@ pub fn pointer_scan_cancellable(
         visited: HashSet::new(),
         control,
     };
+    // One length at a time. Going as deep as allowed from the start filled the
+    // list with long detours, and the direct path was never looked at.
     let mut offsets = Vec::new();
-    ctx.search(target, &mut offsets, 0);
+    for hops in 1..=opts.max_depth {
+        ctx.search(target, &mut offsets, hops);
+    }
     (ctx.results, truncated)
 }
 
@@ -137,42 +141,41 @@ struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
-    /// Search backward for a chain that reaches `goal`. `offsets` holds the
-    /// offsets discovered so far, in base→target order.
-    fn search(&mut self, goal: u64, offsets: &mut Vec<i64>, depth: usize) {
-        if self.results.len() >= self.opts.max_results
-            || depth >= self.opts.max_depth
-            || self.control.is_cancelled()
-        {
-            return;
-        }
-        // Records whose value V satisfies goal - V in [0, max_offset].
+    /// Search backward for chains of exactly `hops` offsets that reach `goal`.
+    /// `offsets` holds the offsets discovered so far, in base→target order.
+    fn search(&mut self, goal: u64, offsets: &mut Vec<i64>, hops: usize) {
+        // Records whose value V satisfies goal - V in [0, max_offset], the
+        // smallest offset first.
         let lo = goal.saturating_sub(self.opts.max_offset);
         let start = self.records.partition_point(|(v, _)| *v < lo);
-        for &(value, location) in &self.records[start..] {
-            if value > goal {
-                break;
-            }
-            if self.results.len() >= self.opts.max_results {
+        let end = self.records.partition_point(|(v, _)| *v <= goal);
+        for &(value, location) in self.records[start..end].iter().rev() {
+            if self.results.len() >= self.opts.max_results || self.control.is_cancelled() {
                 return;
             }
             let off = (goal - value) as i64;
             offsets.insert(0, off);
 
-            if let Some(m) = self.modules.iter().find(|m| m.contains(location)) {
+            match self.modules.iter().find(|m| m.contains(location)) {
                 // Static anchor reached — emit and validate the chain.
-                let loc = Locator::Pointer {
-                    module: m.name.clone(),
-                    base_offset: location as i64 - m.base as i64,
-                    offsets: offsets.clone(),
-                };
-                if loc.resolve(self.source) == Some(self.target) {
-                    self.results.push(loc);
+                Some(m) if hops == 1 => {
+                    let loc = Locator::Pointer {
+                        module: m.name.clone(),
+                        base_offset: location as i64 - m.base as i64,
+                        offsets: offsets.clone(),
+                    };
+                    if loc.resolve(self.source) == Some(self.target) {
+                        self.results.push(loc);
+                    }
                 }
-            } else if self.visited.insert(location) {
+                // It ends a shorter chain, which was listed before.
+                Some(_) => {}
                 // Follow the chain: we now need to reach `location`.
-                self.search(location, offsets, depth + 1);
-                self.visited.remove(&location);
+                None if hops > 1 && self.visited.insert(location) => {
+                    self.search(location, offsets, hops - 1);
+                    self.visited.remove(&location);
+                }
+                None => {}
             }
 
             offsets.remove(0);
