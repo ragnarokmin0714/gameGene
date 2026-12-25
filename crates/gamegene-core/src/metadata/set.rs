@@ -463,6 +463,28 @@ mod tests {
         assert!(set.resolve_name(0, "X.Y").is_err());
     }
 
+    /// Naming a type walked out through the types around it without a limit, so
+    /// two that claim to be inside each other overflowed the stack.
+    #[test]
+    fn types_nested_in_each_other_or_without_end_still_get_a_name() {
+        let nested = |i: usize, enclosing| TypeDef {
+            enclosing,
+            ..class("", &format!("T{i}"), None)
+        };
+        let pair = vec![nested(0, Some(1)), nested(1, Some(0)), nested(2, Some(2))];
+        let set = AssemblySet::from(assembly("Game", pair, vec![]));
+        for index in 0..3 {
+            let name = set.full_name(TypeId { assembly: 0, index });
+            assert!(name.ends_with(&format!("+T{index}")), "{name}");
+        }
+
+        let chain = (0..200_000).map(|i| nested(i, i.checked_sub(1))).collect();
+        let set = AssemblySet::from(assembly("Game", chain, vec![]));
+        let name = |index| set.full_name(TypeId { assembly: 0, index });
+        assert_eq!(name(2), "T0+T1+T2");
+        assert!(name(199_999).ends_with("+T199998+T199999"));
+    }
+
     #[test]
     fn assembly_names_match_without_regard_to_case() {
         let game = assembly("Game", vec![], vec![reference("System.Object", "MSCORLIB")]);

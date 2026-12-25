@@ -349,7 +349,8 @@ breaking changes).
   hundred thousand deep or an endless chain of base classes overflowed the
   stack, one number in a generic type asked for 30 GB of memory, and structs
   that double at every level never finished. Nesting is limited to 64 now, far
-  above what compilers produce, and each struct is laid out once.
+  above what compilers produce, and each struct is laid out once. Types that say
+  they are declared inside each other overflowed the stack too.
 
 ### Security
 - **A release is published only after its tests pass on Windows and Linux.** The

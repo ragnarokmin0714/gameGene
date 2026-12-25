@@ -256,18 +256,27 @@ impl Assembly {
 
     /// The full path of a type, walking out through any enclosing types:
     /// `Some.Space.Outer+Inner`, the same shape .NET itself prints.
+    ///
+    /// A malformed file can nest types in each other, or a hundred thousand
+    /// deep, so the walk ends after [`MAX_NESTING`] of them.
     pub fn full_name(&self, index: usize) -> String {
-        let Some(t) = self.types.get(index) else {
+        let Some(mut t) = self.types.get(index) else {
             return String::new();
         };
-        match t.enclosing {
-            // A cycle would loop forever; metadata should never contain one,
-            // but a malformed file must not hang the UI.
-            Some(parent) if parent != index => {
-                format!("{}+{}", self.full_name(parent), t.name)
+        let mut nested = Vec::new();
+        while let Some(outer) = t.enclosing.and_then(|i| self.types.get(i)) {
+            if nested.len() == MAX_NESTING as usize {
+                break;
             }
-            _ => t.qualified_name(),
+            nested.push(t.name.as_str());
+            t = outer;
         }
+        let mut name = t.qualified_name();
+        for inner in nested.iter().rev() {
+            name.push('+');
+            name.push_str(inner);
+        }
+        name
     }
 
     /// The full name of a type's base class, whether it is declared here or
