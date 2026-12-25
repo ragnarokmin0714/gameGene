@@ -13,7 +13,23 @@ private: they open only for the maintainer, signed in to claude.ai.
 
 Nothing below can be verified on the headless dev box, and 0.23.0 final waits
 on what is not ticked. Ticked items were seen working on 0.23.0-rc.4
-(2026-12-24); the rest is for rc.7.
+(2026-12-24); the rest is for rc.7, or for rc.8 where it says so.
+
+**New in rc.8** (from the audit of 2026-12-25; each has a test, none has run in a
+real window):
+
+- [ ] Add an entry to the table and close GameGene: it asks, and *Save* saves
+      before it closes. With nothing new to save it closes at once.
+- [ ] After a first scan the type is grey until *Reset*; *Show as* still works.
+- [ ] *Pin* lists paths with few steps first, and the first ones survive a restart
+      of the game at least as often as before.
+- [ ] *×* on an entry, then the button that puts it back.
+- [ ] With thousands of results on screen the window moves smoothly, and a right
+      click on a row still opens its menu.
+- [ ] *Find what accesses this*, then *Stop*: the hits stay, and GameGene no longer
+      uses the processor.
+- [ ] Both archives of the release hold `LICENSE` and `licenses/`, and the release
+      page has the files of both platforms from the start.
 
 **New in rc.7** (tested against simulated games only):
 
@@ -265,7 +281,7 @@ read the rest through the computed layout. In effect this is not a new feature s
 much as teaching the existing dissection view the real names and types.
 
 **Standing constraint: GameGene does not inject code into the target.** Read,
-write, and (later) debug-register watchpoints are the ceiling. Anything needing
+write, and debug-register watchpoints are the ceiling. Anything needing
 code to run inside the game is out of scope, whatever it would buy.
 
 ### Sharp edges
@@ -424,11 +440,11 @@ save editor that knows any particular game.
 
 - macOS backend (`mach_vm_read_overwrite` / `mach_vm_write`) behind the
   existing `MemorySource` trait.
-
-## Branding
-
-- Finalize the logo (candidates under `assets/options/`) and wire the chosen
-  mark into the window icon and README.
+- **Move from egui 0.28 to a current release**, right after 0.23.0. It is ten
+  releases behind, and with it comes what the dependency check has to look past:
+  `ttf-parser`, which is no longer maintained, and an old `quick-xml` in the
+  Linux build. Not before 0.23.0: it changes how every window is built and
+  drawn, so everything on the checklist above would have to be looked at again.
 
 ## Non-goals
 

@@ -26,7 +26,7 @@ Ports and adapters. Core states what it needs (`MemorySource`) and never learns
 what is on the other side, so the engine runs against a `Vec<u8>` in tests.
 
 - **`gamegene-core` has `unsafe_code = "forbid"`.** Every `unsafe` in the
-  project lives in `gamegene-platform` (~500 lines, small enough to audit).
+  project lives in `gamegene-platform` (~1,200 lines, small enough to audit).
   Keep it that way; it is the main safety argument for the tool.
 - **New OS support = a new adapter**, not a change to core.
 - `MemorySource::read` may return a **short read**; that is normal near a region
@@ -107,7 +107,7 @@ left untranslated.
 
 These are decisions, not open questions — see ROADMAP "Non-goals".
 
-- **No code injection into the target.** Read, write, and (later) debug-register
+- **No code injection into the target.** Read, write, and debug-register
   watchpoints are the ceiling. Calling a method inside the game is out of scope,
   whatever it would buy. This rules out a Cheat Engine-style Mono dissector and
   any BepInEx-equivalent.
