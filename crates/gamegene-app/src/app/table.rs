@@ -579,13 +579,7 @@ impl GameGeneApp {
             self.status = self.tr().msg.attach_first.into();
             return;
         };
-        let text = self
-            .ptr
-            .target_input
-            .trim()
-            .trim_start_matches("0x")
-            .trim_start_matches("0X");
-        let Ok(target) = u64::from_str_radix(text, 16) else {
+        let Some(target) = parse_address(&self.ptr.target_input) else {
             self.status = self.tr().msg.ptr_need_address.into();
             return;
         };

@@ -253,8 +253,7 @@ impl GameGeneApp {
                         control_edit(t, 130.0)
                     });
                     if ui.button(tr.mem_goto).clicked() {
-                        let s = self.hex.addr_input.trim().trim_start_matches("0x");
-                        if let Ok(a) = u64::from_str_radix(s, 16) {
+                        if let Some(a) = parse_address(&self.hex.addr_input) {
                             // Same navigation as a result double-click: move
                             // the window AND re-select, so the inspector
                             // follows the jump instead of lingering on the
@@ -262,6 +261,8 @@ impl GameGeneApp {
                             let focus = focus_on(a);
                             self.hex.addr = focus.window;
                             self.hex.sel = Some(focus.selected);
+                        } else {
+                            self.status = tr.msg.need_address.into();
                         }
                     }
                     if ui.button("- 256").clicked() {

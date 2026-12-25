@@ -6,14 +6,13 @@ use super::*;
 impl GameGeneApp {
     /// Parse the array base-address input (hex) into `struct_base`.
     fn struct_parse_base(&mut self) -> bool {
-        let s = self.dissect.base_input.trim().trim_start_matches("0x");
-        match u64::from_str_radix(s, 16) {
-            Ok(a) => {
+        match parse_address(&self.dissect.base_input) {
+            Some(a) => {
                 self.dissect.base = a;
                 true
             }
-            Err(_) => {
-                self.status = self.tr().msg.arr_need_address.into();
+            None => {
+                self.status = self.tr().msg.need_address.into();
                 false
             }
         }

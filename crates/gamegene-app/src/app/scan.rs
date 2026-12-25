@@ -166,18 +166,14 @@ impl GameGeneApp {
     /// fields simply don't constrain anything, so a half-typed address never
     /// blanks the list — it just doesn't filter yet.
     fn build_result_filter(&self) -> ResultFilter {
-        let hex = |t: &str| {
-            let t = t.trim().trim_start_matches("0x").trim_start_matches("0X");
-            (!t.is_empty()).then(|| u64::from_str_radix(t, 16).ok())?
-        };
         // Bounds are typed as what the list is *showing*, so a filter reads in
         // the same units as the values next to it.
         let ty = self.display_type();
         let num = |t: &str| ScanValue::parse(ty, t.trim()).ok();
         let zero = ScanValue::parse(ty, "0").ok();
         ResultFilter {
-            addr_min: hex(&self.scan.addr_min),
-            addr_max: hex(&self.scan.addr_max),
+            addr_min: parse_address(&self.scan.addr_min),
+            addr_max: parse_address(&self.scan.addr_max),
             as_type: self.scan.display_as,
             value: match self.scan.filter_value {
                 ValueFilter::Any => None,

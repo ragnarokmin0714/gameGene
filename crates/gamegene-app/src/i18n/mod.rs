@@ -376,6 +376,7 @@ pub struct Msg {
     pub ptr_partial: fn(usize) -> String,
     /// Follows the result of a pointer search.
     pub ptr_limit: &'static str,
+    pub need_address: &'static str,
     pub ptr_need_address: &'static str,
     pub ptr_none_left: fn(usize, u64) -> String,
     pub ptr_left: fn(usize, usize, u64) -> String,
@@ -392,7 +393,6 @@ pub struct Msg {
     pub wrote: fn(&str, u64) -> String,
     pub byte_restored: fn(u64, u8) -> String,
 
-    pub arr_need_address: &'static str,
     pub arr_found: fn(usize, usize) -> String,
     pub arr_not_found: &'static str,
     /// The largest that is allowed.

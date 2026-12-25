@@ -500,11 +500,7 @@ impl GameGeneApp {
                         });
 
                         // The instance's start, from the address and anchor.
-                        let typed = u64::from_str_radix(
-                            self.types.addr_input.trim().trim_start_matches("0x"),
-                            16,
-                        )
-                        .ok();
+                        let typed = parse_address(&self.types.addr_input);
                         let anchor_offset = match self.types.anchor {
                             0 => 0,
                             n => layout.fields.get(n - 1).map_or(0, |f| f.offset),

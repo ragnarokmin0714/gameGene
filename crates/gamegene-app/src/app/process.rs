@@ -503,6 +503,6 @@ mod tests {
         app.open_watch_at(BASE);
         app.start_watch();
         assert!(app.watch.job.is_none());
-        assert_eq!(app.watch.error.as_deref(), Some(app.tr().not_attached));
+        assert_eq!(app.watch.error.as_deref(), Some(app.tr().msg.attach_first));
     }
 }

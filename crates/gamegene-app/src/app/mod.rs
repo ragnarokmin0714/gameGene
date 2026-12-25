@@ -903,6 +903,17 @@ const PREVIEW_CHARS: usize = 96;
 const DETAIL_BYTES: usize = 2048;
 const DETAIL_CHARS: usize = 1024;
 
+/// Read an address as people write one: in hex, with or without the `0x`.
+fn parse_address(text: &str) -> Option<u64> {
+    let text = text.trim();
+    let digits = (text.strip_prefix("0x"))
+        .or_else(|| text.strip_prefix("0X"))
+        .unwrap_or(text);
+    // The parser of the standard library takes a plus sign as well.
+    let hex = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_hexdigit());
+    hex.then(|| u64::from_str_radix(digits, 16).ok())?
+}
+
 /// Half-width of the address window "narrow the scan to here" sets around a
 /// hit. A game's fields sit in the same allocation as the strings that name
 /// them, so a few KB either side is where the value almost always is.

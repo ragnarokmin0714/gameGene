@@ -111,11 +111,11 @@ impl GameGeneApp {
     pub(super) fn start_watch(&mut self) {
         let tr = self.tr();
         let Some(pid) = self.attach.pid else {
-            self.watch.error = Some(tr.not_attached.to_string());
+            self.watch.error = Some(tr.msg.attach_first.to_string());
             return;
         };
-        let Ok(addr) = u64::from_str_radix(self.watch.addr_input.trim(), 16) else {
-            self.watch.error = Some(tr.watch_addr.to_string());
+        let Some(addr) = parse_address(&self.watch.addr_input) else {
+            self.watch.error = Some(tr.msg.need_address.to_string());
             return;
         };
         let request = WatchRequest {
@@ -447,5 +447,23 @@ mod tests {
         app.watch.error = Some("later".into());
         frame(&ctx, &mut app, vec![]);
         assert_eq!(app.watch.error.as_deref(), Some("later"));
+    }
+
+    /// The message was the caption of the box, "Address (hex)", and an address
+    /// copied with its `0x` counted as wrong.
+    #[test]
+    fn an_address_may_start_with_0x_and_a_wrong_one_is_explained() {
+        let ctx = egui::Context::default();
+        let (mut app, ..) = watching(&ctx);
+        app.watch.job = None;
+        for bad in ["", "0x", "gold", "0x1_000", "+10", "12345678123456789"] {
+            app.watch.addr_input = bad.into();
+            app.start_watch();
+            assert!(app.watch.job.is_none(), "{bad:?} was taken");
+            assert_eq!(app.watch.error.as_deref(), Some(app.tr().msg.need_address));
+        }
+        for good in ["10040", " 0x10040 ", "0X10040"] {
+            assert_eq!(parse_address(good), Some(0x10040));
+        }
     }
 }

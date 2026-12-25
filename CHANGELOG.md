@@ -293,6 +293,12 @@ breaking changes).
   The window went on drawing at full speed until it was closed, and listed every
   module of the game each time. Hits no longer pile up in memory while GameGene is
   minimised, either.
+- **The cheat table no longer promises that every address is kept.** Under its
+  title it said saved addresses persist; only pinned entries still work after the
+  game restarts, and it says that now.
+- **An address can be typed with or without `0x` in every box**, and one that is no
+  address is explained. *Find what accesses this* refused `0x…` and answered with
+  the caption of the box; *Go to* in the memory viewer did nothing.
 - **The array window detected a multiple of the record size.** Records two or
   thirteen apart line up as well as neighbours do, and whichever repeated best
   by luck was taken: 16-byte records came out as 48 or 208. Of the sizes that
