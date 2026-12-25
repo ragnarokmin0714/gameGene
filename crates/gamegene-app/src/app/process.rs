@@ -4,6 +4,14 @@ use super::*;
 
 impl GameGeneApp {
     pub(super) fn attach_to(&mut self, pid: u32, name: String) {
+        // *Detect game* and a double-click work on the attached process as well.
+        // Starting over there would drop a scan that is half way. A closed one
+        // does not count: its pid can be another program's by now.
+        let running = self.source.as_ref().is_some_and(|s| s.is_running());
+        if running && self.attach.pid == Some(pid) {
+            self.status = format!("{}{}", self.tr().attached_prefix, self.attach.name);
+            return;
+        }
         match attach(pid) {
             Ok(src) => self.attached(Arc::from(src), pid, name),
             Err(e) => {
@@ -407,6 +415,25 @@ mod tests {
         fn is_32_bit(&self) -> bool {
             self.is_32
         }
+    }
+
+    /// Pressing *Detect game* once more threw the narrowed candidates away.
+    #[test]
+    fn attaching_to_the_attached_process_changes_nothing() {
+        let mut app = GameGeneApp::with_context(&egui::Context::default());
+        let game = Game::new(true, false);
+        let pid = std::process::id();
+        app.attached(game.clone(), pid, "game.exe".into());
+        app.scan.session =
+            Some(ScanSession::first_scan(&*game, ValueType::I32, Compare::Unknown).unwrap());
+
+        app.attach_to(pid, "game.exe".into());
+        assert!(app.scan.session.is_some());
+        assert!(app.status.contains("game.exe"), "{}", app.status);
+
+        game.running.store(false, Ordering::Relaxed);
+        app.attach_to(pid, "game.exe".into());
+        assert!(app.scan.session.is_none(), "it is another process now");
     }
 
     #[test]
