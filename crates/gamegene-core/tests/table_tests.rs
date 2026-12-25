@@ -89,8 +89,9 @@ fn add_assigns_incrementing_ids_and_remove_works() {
     let id2 = table.add(entry("MP", Locator::Absolute(2), None));
     assert_ne!(id1, id2);
     assert_eq!(table.entries.len(), 2);
-    assert!(table.remove(id1));
-    assert!(!table.remove(id1));
+    let (at, removed) = table.remove(id1).unwrap();
+    assert_eq!((at, removed.id), (0, id1));
+    assert!(table.remove(id1).is_none());
     assert_eq!(table.entries.len(), 1);
 }
 

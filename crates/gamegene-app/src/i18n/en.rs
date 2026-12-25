@@ -305,6 +305,7 @@ pub(super) static EN: Tr = Tr {
 
         added: |addr| format!("Added {addr:#x} to the table"),
         cleared: |n| format!("Table cleared — entries removed: {n}"),
+        put_back: |label| format!("Put back “{label}”"),
         applied: |label| format!("Applied {label}"),
         no_address: "The address of this entry cannot be worked out right now.",
         saved: |path| format!("Saved {path}"),

@@ -304,6 +304,7 @@ pub(super) static ZH: Tr = Tr {
 
         added: |addr| format!("已把 {addr:#x} 加入修改表"),
         cleared: |n| format!("已清空修改表，移除 {n} 個項目"),
+        put_back: |label| format!("還原「{label}」"),
         applied: |label| format!("已套用「{label}」"),
         no_address: "現在算不出這個項目的位址。",
         saved: |path| format!("已儲存 {path}"),

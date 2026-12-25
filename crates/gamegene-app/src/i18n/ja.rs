@@ -304,6 +304,7 @@ pub(super) static JA: Tr = Tr {
 
         added: |addr| format!("{addr:#x} をテーブルに追加しました"),
         cleared: |n| format!("テーブルを消去しました（{n} 項目）"),
+        put_back: |label| format!("「{label}」を元に戻す"),
         applied: |label| format!("「{label}」を適用しました"),
         no_address: "この項目のアドレスを今は求められません。",
         saved: |path| format!("{path} に保存しました"),

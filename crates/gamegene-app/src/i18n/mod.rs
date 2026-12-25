@@ -357,6 +357,8 @@ pub struct Msg {
 
     pub added: fn(u64) -> String,
     pub cleared: fn(usize) -> String,
+    /// Button, by the name of the entry just removed.
+    pub put_back: fn(&str) -> String,
     pub applied: fn(&str) -> String,
     /// The module is gone, or the pointer path broke.
     pub no_address: &'static str,

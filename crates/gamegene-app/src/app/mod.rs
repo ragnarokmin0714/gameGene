@@ -407,6 +407,8 @@ struct Cheats {
     /// What is being typed in the set-value boxes, by entry id, until it is
     /// finished and valid. See `table::value_box`.
     editing: HashMap<u64, String>,
+    /// The entry last removed and its place, until it is put back.
+    removed: Option<(usize, TableEntry)>,
     /// What the file last saved or loaded holds; see [`GameGeneApp::unsaved`].
     saved: Vec<TableEntry>,
     /// Whether the window was asked to close with something unsaved in it.

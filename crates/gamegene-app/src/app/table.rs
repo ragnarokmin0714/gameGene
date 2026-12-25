@@ -120,6 +120,7 @@ impl GameGeneApp {
 
         if do_clear {
             self.cheats.table.clear();
+            self.cheats.removed = None;
             self.cheats.confirm_clear = false;
             self.status = (tr.msg.cleared)(count);
         } else if !open {
@@ -161,6 +162,14 @@ impl GameGeneApp {
             }
         } else if cancel || !open {
             self.cheats.pending_load = None;
+        }
+    }
+
+    fn put_back_entry(&mut self) {
+        if let Some((at, mut entry)) = self.cheats.removed.take() {
+            // Its address may belong to another process by now.
+            entry.frozen = false;
+            self.cheats.table.put_back(at, entry);
         }
     }
 
@@ -240,6 +249,13 @@ impl GameGeneApp {
                     });
                 });
                 ui.label(RichText::new(tr.table_subtitle).weak());
+                // One stray click on "×" is all it takes to remove an entry.
+                if let Some((_, entry)) = &self.cheats.removed {
+                    let label = (tr.msg.put_back)(&short_value(&entry.label, 24));
+                    if ui.small_button(label).clicked() {
+                        self.put_back_entry();
+                    }
+                }
                 ui.separator();
 
                 let src = self.source.as_deref();
@@ -360,7 +376,8 @@ impl GameGeneApp {
                     self.open_watch_at(a);
                 }
                 if let Some(id) = remove_id {
-                    self.cheats.table.remove(id);
+                    self.cheats.removed = self.cheats.table.remove(id);
+                    self.cheats.editing.remove(&id);
                 }
                 if let Some(id) = apply_id {
                     if self.cheats.editing.contains_key(&id) {
@@ -674,6 +691,7 @@ impl GameGeneApp {
         }
         self.cheats.saved = kept(&table.entries);
         self.cheats.table = table;
+        self.cheats.removed = None;
         self.cheats.editing.clear();
         // Ids start over in each table, so these would point at a new entry.
         self.forget_by_code();
@@ -1050,5 +1068,31 @@ mod tests {
         d.close = true;
         d.frame(vec![]);
         assert!(!d.commands.contains(&CancelClose), "it was answered");
+    }
+
+    #[test]
+    fn an_entry_removed_by_mistake_can_be_put_back() {
+        let named = |name: &str| TableEntry {
+            label: name.into(),
+            ..entry(ValueType::I32, Some(ScanValue::I32(7)), true)
+        };
+        let mut d = Driver::new(vec![named("HP"), named("Gold"), named("AP")]);
+        let before = kept(&d.app.cheats.table.entries);
+        let button = (d.app.tr().msg.put_back)("Gold");
+        let offered = |d: &Driver| d.texts.iter().any(|(t, _)| *t == button);
+
+        assert!(!offered(&d));
+        d.click("×", 1, 0.0);
+        assert_eq!(d.app.cheats.table.entries.len(), 2);
+        d.click(&button, 0, 0.0);
+        assert_eq!(d.app.cheats.table.entries[1], before[1], "and not frozen");
+        assert_eq!(kept(&d.app.cheats.table.entries), before);
+        assert!(!offered(&d));
+
+        // Not into another table, where its id is somebody else's.
+        d.click("×", 1, 0.0);
+        d.app.install_table(CheatTable::new(), "file");
+        d.frame(vec![]);
+        assert!(!offered(&d));
     }
 }

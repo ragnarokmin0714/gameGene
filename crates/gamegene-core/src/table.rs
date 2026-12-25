@@ -337,11 +337,17 @@ impl CheatTable {
         id
     }
 
-    /// Remove an entry by id. Returns whether one was removed.
-    pub fn remove(&mut self, id: u64) -> bool {
-        let before = self.entries.len();
-        self.entries.retain(|e| e.id != id);
-        self.entries.len() != before
+    /// Remove an entry by id. Returns it and its place, for
+    /// [`put_back`](Self::put_back).
+    pub fn remove(&mut self, id: u64) -> Option<(usize, TableEntry)> {
+        let at = self.entries.iter().position(|e| e.id == id)?;
+        Some((at, self.entries.remove(at)))
+    }
+
+    /// Undo a [`remove`](Self::remove) from this table. The entry keeps its id,
+    /// which nothing else got in the meantime.
+    pub fn put_back(&mut self, at: usize, entry: TableEntry) {
+        self.entries.insert(at.min(self.entries.len()), entry);
     }
 
     /// Drop every entry. `next_id` keeps counting up, so ids are never reused by

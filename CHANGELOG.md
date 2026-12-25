@@ -224,6 +224,8 @@ breaking changes).
 - **Closing the window asks before it loses the cheat table.** Loading another
   table always did; the close button threw away whatever was not saved. Now it
   offers to save first, and stays quiet when there is nothing new to save.
+- **An entry removed from the cheat table by mistake can be put back.** One click on
+  the *×* was final. A button under the title now returns the last one removed.
 - **Changing the type in the middle of a scan no longer loses the candidates.**
   After an *Unknown initial value* scan as Int32, picking Float and scanning for a
   value broke the scan down, and everything found so far was gone. The type is now
