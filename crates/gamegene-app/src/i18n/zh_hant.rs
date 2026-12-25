@@ -75,6 +75,7 @@ pub(super) static ZH: Tr = Tr {
     thawed_on_load: "檔案裡的凍結先關掉了，需要的請重新勾選：",
     thawed_on_attach: "已關閉凍結，因為位址屬於別的程式：",
     bad_value: "這個內容不符合此數值的型別。",
+    type_locked: "掃描到一半不能換型別。要找別的型別請先按「重設」；只是想換個方式看數值，用「顯示為」。",
     table_subtitle: "已儲存的位址會保留 — 下次不用重新掃描。",
     freeze: "凍結",
     now_prefix: "目前：",

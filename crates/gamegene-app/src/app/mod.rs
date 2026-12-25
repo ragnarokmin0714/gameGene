@@ -414,6 +414,9 @@ struct Cheats {
 
 /// The group-scan tab: several values that must sit close together.
 struct GroupPanel {
+    /// Its own, not the value scan's: changing the type here must not change it
+    /// under a value scan that is half way, or the other way round.
+    value_type: ValueType,
     query: String,
     span: u64,
     results: Vec<GroupHit>,
@@ -426,6 +429,7 @@ struct GroupPanel {
 impl Default for GroupPanel {
     fn default() -> Self {
         GroupPanel {
+            value_type: ValueType::I32,
             query: String::new(),
             // Wide enough to span a typical struct, narrow enough that
             // unrelated values rarely fall inside it.
@@ -848,6 +852,7 @@ fn scan_reason(tr: &i18n::Tr, e: &ScanError) -> String {
     match e {
         ScanError::NeedsPrevious(_) => tr.msg.need_first_scan.into(),
         ScanError::Parse(_) => tr.bad_value.into(),
+        ScanError::WrongType { .. } => tr.type_locked.into(),
     }
 }
 

@@ -504,7 +504,7 @@ impl GameGeneApp {
     /// Parse the group-scan query into typed queries (at least two), reporting
     /// problems in the status line.
     fn parse_group_values(&mut self) -> Option<Vec<GroupQuery>> {
-        let queries = match parse_group_query(self.tr(), self.scan.value_type, &self.group.query) {
+        let queries = match parse_group_query(self.tr(), self.group.value_type, &self.group.query) {
             Ok(q) => q,
             Err(e) => {
                 self.status = e;
@@ -649,13 +649,8 @@ impl GameGeneApp {
 
             ui.horizontal_wrapped(|ui| {
                 bar_label(ui, tr.ty);
-                egui::ComboBox::from_id_source("vt")
-                    .selected_text(self.scan.value_type.label())
-                    .show_ui(ui, |ui| {
-                        for t in ValueType::ALL {
-                            ui.selectable_value(&mut self.scan.value_type, t, t.label());
-                        }
-                    });
+                let locked = self.narrowing();
+                type_box(ui, "vt", &mut self.scan.value_type, locked, tr);
 
                 bar_label(ui, tr.scan);
                 // A running next scan has *taken* the session, so `session` alone
@@ -980,13 +975,8 @@ impl GameGeneApp {
         let tr = self.tr();
         ui.horizontal_wrapped(|ui| {
             bar_label(ui, tr.ty);
-            egui::ComboBox::from_id_source("group_vt")
-                .selected_text(self.scan.value_type.label())
-                .show_ui(ui, |ui| {
-                    for t in ValueType::ALL {
-                        ui.selectable_value(&mut self.scan.value_type, t, t.label());
-                    }
-                });
+            let locked = self.group.scanned || self.group.job.is_some();
+            type_box(ui, "group_vt", &mut self.group.value_type, locked, tr);
         });
         // Only the step at hand: both at once left the results no room in a
         // small window.
@@ -1040,7 +1030,7 @@ impl GameGeneApp {
         }
         // Live interpretation of the query: floats become ranges, so typing
         // `12` immediately shows the `11.5…12.5` that will be searched.
-        if let Ok(qs) = parse_group_query(tr, self.scan.value_type, &self.group.query) {
+        if let Ok(qs) = parse_group_query(tr, self.group.value_type, &self.group.query) {
             if qs.iter().any(|q| matches!(q, GroupQuery::Range(..))) {
                 let ranges: Vec<String> = qs.iter().map(group_query_label).collect();
                 ui.label(
@@ -1063,7 +1053,7 @@ impl GameGeneApp {
         let mut add_addr = None;
         let mut goto_addr = None;
         let src = self.source.as_deref();
-        let vt = self.scan.value_type;
+        let vt = self.group.value_type;
         let address = text_width(ui, "0x000000000000", egui::TextStyle::Monospace);
         let (room, add) = row_room(ui, tr, address, 100.0);
         let value_width = (room / 2.0).clamp(50.0, 90.0);
@@ -1126,7 +1116,7 @@ impl GameGeneApp {
                     });
             });
         if let Some(addr) = add_addr {
-            self.add_to_table(addr, self.scan.value_type);
+            self.add_to_table(addr, self.group.value_type);
         }
         if let Some(a) = goto_addr {
             self.open_hex_at(a);
@@ -1280,6 +1270,22 @@ fn plus_one(v: ScanValue) -> ScanValue {
     }
 }
 
+/// The type to scan for. `locked` once there are candidates: they were found as
+/// one type and are compared as it, so another needs a fresh scan.
+fn type_box(ui: &mut egui::Ui, id: &str, ty: &mut ValueType, locked: bool, tr: &i18n::Tr) {
+    ui.add_enabled_ui(!locked, |ui| {
+        egui::ComboBox::from_id_source(id)
+            .selected_text(ty.label())
+            .show_ui(ui, |ui| {
+                for t in ValueType::ALL {
+                    ui.selectable_value(ty, t, t.label());
+                }
+            })
+            .response
+            .on_disabled_hover_text(tr.type_locked);
+    });
+}
+
 /// The width left in a results row for its last text, next to columns `taken`
 /// wide in all, and the label of the add button at its end: "+" alone where the
 /// whole label would leave the text less than `least`.
@@ -1404,6 +1410,7 @@ mod tests {
         let mut app = GameGeneApp::with_context(ctx);
         app.attached(mem.clone(), 1, "game.exe".into());
         app.scan.value_type = ValueType::F32;
+        app.group.value_type = ValueType::F32;
         app.scan.mode = ScanMode::Between;
         (app, mem)
     }
@@ -1487,6 +1494,67 @@ mod tests {
         app.scan.value_text = "17.2".into();
         app.do_next_scan();
         assert_eq!(finish_scan(&mut app), [BASE + 4]);
+    }
+
+    /// Click the first piece of text that says `label`; returns what is then on
+    /// screen.
+    fn click(ctx: &egui::Context, app: &mut GameGeneApp, label: &str) -> Vec<String> {
+        let mut show = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let shapes = ctx.run(input, |ctx| app.scan_panel(ctx)).shapes;
+            let text = |s: egui::epaint::ClippedShape| match s.shape {
+                Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                _ => None,
+            };
+            shapes.into_iter().filter_map(text).collect::<Vec<_>>()
+        };
+        show(vec![]);
+        let pos = (show(vec![]).iter().find(|(t, _)| t == label))
+            .unwrap_or_else(|| panic!("no {label}"))
+            .1
+            .center();
+        show(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            show(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }]);
+        }
+        show(vec![]).into_iter().map(|(t, _)| t).collect()
+    }
+
+    /// Candidates found as Int32 cannot be narrowed as Float; the worker used to
+    /// panic over it, and they were gone.
+    #[test]
+    fn the_type_is_fixed_while_there_are_candidates() {
+        let ctx = egui::Context::default();
+        let (mut app, _mem) = between_app(&ctx, &[1.5]);
+        app.scan.value_type = ValueType::I32;
+        app.scan.mode = ScanMode::Unknown;
+        let offered = |texts: &[String]| texts.iter().any(|t| t == ValueType::F64.label());
+
+        assert!(offered(&click(&ctx, &mut app, "Int32")));
+        ctx.memory_mut(|m| m.close_popup());
+        app.do_first_scan();
+        finish_scan(&mut app);
+        assert!(!offered(&click(&ctx, &mut app, "Int32")));
+
+        // The group tab has its own, which leaves this scan alone.
+        app.scan_tab = ScanTab::Group;
+        app.group.value_type = ValueType::F32;
+        app.scan.mode = ScanMode::Exact;
+        app.scan.value_text = "0".into();
+        app.do_next_scan();
+        assert!(!finish_scan(&mut app).is_empty(), "{}", app.status);
+
+        app.scan_tab = ScanTab::Value;
+        app.reset_scan();
+        assert!(offered(&click(&ctx, &mut app, "Int32")));
     }
 
     #[test]

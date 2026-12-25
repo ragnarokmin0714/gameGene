@@ -110,6 +110,8 @@ pub struct Tr {
     pub thawed_on_attach: &'static str,
     /// What was typed is not a value of the entry's type.
     pub bad_value: &'static str,
+    /// The type cannot change in the middle of a scan.
+    pub type_locked: &'static str,
     pub table_subtitle: &'static str,
     pub freeze: &'static str,
     pub now_prefix: &'static str,

@@ -29,6 +29,12 @@ pub enum ScanError {
 
     #[error("value could not be parsed for the selected type: {0}")]
     Parse(String),
+
+    #[error("this scan compares {scanned} values, not {asked}")]
+    WrongType {
+        scanned: &'static str,
+        asked: &'static str,
+    },
 }
 
 /// Failures raised while loading or saving a cheat table.

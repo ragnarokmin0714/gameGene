@@ -221,6 +221,11 @@ breaking changes).
   same Toolhelp snapshot entry the module list already read, so no new call.
 
 ### Fixed
+- **Changing the type in the middle of a scan no longer loses the candidates.**
+  After an *Unknown initial value* scan as Int32, picking Float and scanning for a
+  value broke the scan down, and everything found so far was gone. The type is now
+  fixed until *Reset*; *Show as* still reads the results as any other. The *Group*
+  tab has a type of its own, so choosing one there leaves the value scan alone.
 - **Cancelling *Next scan* on the *Group* tab keeps the list.** It was emptied, and
   all that was left was to start over. The progress bar moves there now, too.
 - **A scan or search that breaks down says so.** If its thread died the window

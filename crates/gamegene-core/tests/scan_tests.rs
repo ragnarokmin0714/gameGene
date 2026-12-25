@@ -3,6 +3,7 @@
 use gamegene_core::mock::MockMemory;
 use gamegene_core::scan::{Compare, ScanSession};
 use gamegene_core::value::{ScanValue, ValueType};
+use gamegene_core::ScanError;
 
 const BASE: u64 = 0x10000;
 
@@ -266,4 +267,33 @@ fn native_compare_orders_large_integers_exactly() {
     .unwrap();
     let addrs: Vec<u64> = session.matches().iter().map(|m| m.address).collect();
     assert_eq!(addrs, vec![BASE + 8]);
+}
+
+/// Another type than the one scanned used to panic on an unknown-value
+/// snapshot, and the candidates went with the thread.
+#[test]
+fn a_value_of_another_type_is_refused_and_costs_no_candidate() {
+    let mem = MockMemory::new(BASE, 256);
+    let wrong = [
+        Compare::Exact(ScanValue::F32(0.0)),
+        Compare::GreaterThan(ScanValue::F32(0.0)),
+        Compare::LessThan(ScanValue::I64(1)),
+        Compare::Between(ScanValue::I32(0), ScanValue::F32(1.0)),
+    ];
+    let refused = |r: Result<(), ScanError>| matches!(r, Err(ScanError::WrongType { .. }));
+    for first in [Compare::Unknown, Compare::Exact(ScanValue::I32(0))] {
+        let mut session = ScanSession::first_scan(&mem, ValueType::I32, first).unwrap();
+        for compare in wrong {
+            assert!(refused(session.next_scan(&mem, compare)), "{compare:?}");
+            assert_eq!(session.len(), 64, "{compare:?} after {first:?}");
+        }
+        session
+            .next_scan(&mem, Compare::Exact(ScanValue::I32(0)))
+            .unwrap();
+        assert_eq!(session.len(), 64);
+    }
+    for compare in wrong {
+        let first = ScanSession::first_scan(&mem, ValueType::I32, compare);
+        assert!(refused(first.map(|_| ())), "{compare:?}");
+    }
 }

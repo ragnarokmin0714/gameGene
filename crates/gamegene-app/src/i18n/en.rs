@@ -75,6 +75,7 @@ pub(super) static EN: Tr = Tr {
     thawed_on_load: "Freezing is off for entries from the file, tick it again where you want it: ",
     thawed_on_attach: "Freezing turned off, the address belongs to another process: ",
     bad_value: "That does not fit this value's type.",
+    type_locked: "The type cannot change in the middle of a scan. Press “Reset” to scan for another one, or read the results differently with “Show as”.",
     table_subtitle: "Saved addresses persist — no need to rescan next time.",
     freeze: "Freeze",
     now_prefix: "now: ",

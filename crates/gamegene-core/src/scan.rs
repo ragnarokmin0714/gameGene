@@ -81,6 +81,25 @@ impl Compare {
         }
     }
 
+    /// Refuse a value of another type than the one being scanned.
+    ///
+    /// Slots are compared as one native type, so such a value cannot match; a
+    /// scan that went ahead panicked, and took the candidates with it.
+    fn check_type(&self, scanned: ValueType) -> Result<(), ScanError> {
+        let values = match self {
+            Compare::Exact(v) | Compare::GreaterThan(v) | Compare::LessThan(v) => [v, v],
+            Compare::Between(lo, hi) => [lo, hi],
+            _ => return Ok(()),
+        };
+        match values.into_iter().find(|v| v.value_type() != scanned) {
+            Some(v) => Err(ScanError::WrongType {
+                scanned: scanned.label(),
+                asked: v.value_type().label(),
+            }),
+            None => Ok(()),
+        }
+    }
+
     pub(crate) fn eval(&self, current: ScanValue, previous: Option<ScanValue>) -> bool {
         match self {
             Compare::Unknown => true,
@@ -654,6 +673,7 @@ impl ScanSession {
         if let Some(name) = compare.needs_previous() {
             return Err(ScanError::NeedsPrevious(name));
         }
+        compare.check_type(value_type)?;
 
         let (results, truncated) = if compare == Compare::Unknown {
             (
@@ -709,6 +729,7 @@ impl ScanSession {
         control: &ScanControl,
     ) -> Result<(), ScanError> {
         let vt = self.value_type;
+        compare.check_type(vt)?;
         let list = match &mut self.results {
             Results::List(matches) => Some(rescan_list(source, vt, compare, matches, control)),
             Results::Snapshot(snaps) => {
