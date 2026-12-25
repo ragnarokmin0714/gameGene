@@ -237,3 +237,62 @@ fn file_stem_from_game_name() {
     assert_eq!(table_file_stem(""), None);
     assert_eq!(table_file_stem("  ///  "), None);
 }
+
+/// Bytes that are really an integer can read as `NaN`. JSON has no such number,
+/// and one entry holding it made the whole saved table unreadable.
+#[test]
+fn a_value_that_is_no_number_does_not_spoil_the_table() {
+    let mut table = CheatTable::new();
+    table.add(entry(
+        "HP",
+        Locator::Absolute(0x10),
+        Some(ScanValue::I32(9)),
+    ));
+    let odd = [
+        ScanValue::F32(f32::from_bits(u32::MAX)),
+        ScanValue::F64(f64::INFINITY),
+    ];
+    for v in odd {
+        let id = table.add(entry("odd", Locator::Absolute(0x20), Some(v)));
+        assert_eq!(table.get_mut(id).unwrap().desired, None);
+        table.get_mut(id).unwrap().desired = Some(v); // however it got there
+    }
+    let loaded = CheatTable::from_json(&table.to_json().unwrap()).unwrap();
+    let desired: Vec<_> = loaded.entries.iter().map(|e| e.desired).collect();
+    assert_eq!(desired, [Some(ScanValue::I32(9)), None, None]);
+}
+
+/// Tables saved before that was fixed open as well.
+#[test]
+fn a_table_with_a_null_float_still_opens() {
+    let json = r#"{"version":1,"entries":[
+        {"id":1,"label":"a","value_type":"F32","locator":{"Absolute":16},"desired":{"F32":null},"frozen":false},
+        {"id":2,"label":"b","value_type":"I32","locator":{"Absolute":32},"desired":{"I32":7},"frozen":false},
+        {"id":3,"label":"c","value_type":"I32","locator":{"Absolute":48},"frozen":false}]}"#;
+    let table = CheatTable::from_json(json).unwrap();
+    let desired: Vec<_> = table.entries.iter().map(|e| e.desired).collect();
+    assert_eq!(desired, [None, Some(ScanValue::I32(7)), None]);
+    let nonsense = json.replace(r#"{"F32":null}"#, r#"{"F32":"x"}"#);
+    assert!(CheatTable::from_json(&nonsense).is_err());
+}
+
+#[test]
+fn every_kind_of_value_survives_a_round_trip() {
+    let values = [
+        ScanValue::I64(i64::MIN),
+        ScanValue::U64(u64::MAX),
+        ScanValue::I8(-1),
+        ScanValue::F32(30.4),
+        ScanValue::F32(f32::MIN_POSITIVE),
+        ScanValue::F32(f32::MAX),
+        ScanValue::F64(0.1 + 0.2),
+        ScanValue::F64(-f64::MAX),
+    ];
+    let mut table = CheatTable::new();
+    for v in values {
+        table.add(entry("v", Locator::Absolute(0x10), Some(v)));
+    }
+    let loaded = CheatTable::from_json(&table.to_json().unwrap()).unwrap();
+    let desired: Vec<_> = loaded.entries.iter().filter_map(|e| e.desired).collect();
+    assert_eq!(desired, values);
+}

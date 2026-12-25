@@ -210,6 +210,16 @@ impl ScanValue {
         }
     }
 
+    /// Whether this is a number: false for `NaN` and the infinities, which are
+    /// what a float reads as where the bytes are really something else.
+    pub(crate) fn is_finite(&self) -> bool {
+        match self {
+            ScanValue::F32(v) => v.is_finite(),
+            ScanValue::F64(v) => v.is_finite(),
+            _ => true,
+        }
+    }
+
     /// Display string for the UI / table view.
     pub fn display(&self) -> String {
         match self {

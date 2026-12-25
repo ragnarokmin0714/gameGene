@@ -212,7 +212,9 @@ pub struct TableEntry {
     pub label: String,
     pub value_type: ValueType,
     pub locator: Locator,
-    /// Value to write on "apply" and to keep re-writing while frozen.
+    /// Value to write on "apply" and to keep re-writing while frozen. Always a
+    /// number: JSON cannot hold `NaN` or an infinity.
+    #[serde(default, with = "number_or_none")]
     pub desired: Option<ScanValue>,
     /// Whether this entry is currently frozen (continuously re-written).
     pub frozen: bool,
@@ -246,6 +248,28 @@ impl TableEntry {
             Some(v) => self.write_value(src, v),
             None => Ok(()),
         }
+    }
+}
+
+/// `{"F32": null}` is what `NaN` turns into in JSON, and reading that back failed
+/// for the whole table. It is written as no value now, and read as one, so that
+/// the tables saved like that open again.
+mod number_or_none {
+    use super::ScanValue;
+    use serde::{de::Error, Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Option<ScanValue>, s: S) -> Result<S::Ok, S::Error> {
+        v.filter(ScanValue::is_finite).serialize(s)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<ScanValue>, D::Error> {
+        let raw = serde_json::Value::deserialize(d)?;
+        let not_a_number =
+            (raw.as_object()).is_some_and(|v| v.len() == 1 && v.values().all(|n| n.is_null()));
+        if not_a_number {
+            return Ok(None);
+        }
+        serde_json::from_value(raw).map_err(D::Error::custom)
     }
 }
 
@@ -289,6 +313,7 @@ impl CheatTable {
         let id = self.next_id;
         self.next_id += 1;
         entry.id = id;
+        entry.desired = entry.desired.filter(ScanValue::is_finite);
         self.entries.push(entry);
         id
     }

@@ -226,6 +226,10 @@ breaking changes).
   value broke the scan down, and everything found so far was gone. The type is now
   fixed until *Reset*; *Show as* still reads the results as any other. The *Group*
   tab has a type of its own, so choosing one there leaves the value scan alone.
+- **A saved cheat table can always be opened again.** An entry added as Float where
+  the game keeps something else can read as *not a number*, which the file format
+  has no way to write: the whole table was then refused as *not a GameGene table*.
+  Such an entry is now saved without a set value, and tables saved like that open.
 - **Cancelling *Next scan* on the *Group* tab keeps the list.** It was emptied, and
   all that was left was to start over. The progress bar moves there now, too.
 - **A scan or search that breaks down says so.** If its thread died the window
