@@ -1,4 +1,4 @@
-Liberation Serif (bundled as assets/serif.ttf) — used for the Claude theme.
+Liberation Serif (bundled as crates/gamegene-app/assets/serif.ttf), used by the Warm themes.
 
 Copyright (c) 2012 Red Hat, Inc. with Reserved Font Name Liberation.
 Copyright (c) 2010 Google Corporation with Reserved Font Name Arimo, Tinos and Cousine.

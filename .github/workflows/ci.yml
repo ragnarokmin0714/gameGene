@@ -9,6 +9,9 @@ on:
 # Actions are pinned by commit, here and in release.yml: a tag can be moved to
 # other code later, a commit cannot. The version is in the comment behind it.
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
   # What release.yml builds with. Off by default, so without this CI would never
@@ -55,3 +58,21 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets --features ${{ env.SHIPPED }} -- -D warnings
       - run: cargo build --locked --workspace
       - run: cargo test --locked --workspace --features ${{ env.SHIPPED }}
+
+  # Known vulnerabilities, licences and sources of the dependencies; see
+  # deny.toml. Not for a release: an advisory published overnight would hold up
+  # a fix that has nothing to do with it, and the push to main has shown it.
+  dependencies:
+    name: cargo deny (${{ matrix.target }})
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-pc-windows-msvc, x86_64-unknown-linux-gnu]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          arguments: --target ${{ matrix.target }}
+          command: check

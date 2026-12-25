@@ -366,6 +366,10 @@ breaking changes).
 - **A release is published only after its tests pass on Windows and Linux.** The
   build uses exactly the library versions those tests ran with, and the GitHub
   actions it is made of are pinned to fixed commits, which cannot be swapped.
+  Both platforms appear at once, or neither does. Every change is also checked
+  against the list of known vulnerabilities in the libraries used.
+- **Every download brings its licences along**: that of GameGene (MIT), which was
+  only named before, and those of the fonts built into it.
 - Updated `serde_json`, `url` and `webbrowser` past their published advisories,
   and `clipboard-win`, `pin-project-lite` and others off withdrawn versions. For
   the Windows build one notice is left: `ttf-parser`, which draws the text, is no

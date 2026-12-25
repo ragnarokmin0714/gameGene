@@ -260,4 +260,5 @@ where; double-click it to put everything back.
 
 ## License
 
-MIT.
+MIT, see [LICENSE](LICENSE). The fonts built into the program have licences of
+their own, in [licenses/](licenses/); both come with every download.

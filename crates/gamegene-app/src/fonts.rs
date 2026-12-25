@@ -5,7 +5,7 @@
 
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily};
 
-/// Liberation Serif (SIL OFL 1.1, see `assets/serif.LICENSE.txt`), used as the
+/// Liberation Serif (SIL OFL 1.1, see `licenses/LiberationSerif.txt`), used as the
 /// proportional face for the warm theme. Embedded so no asset lookup is
 /// needed at runtime.
 const SERIF: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/serif.ttf"));

@@ -1,0 +1,43 @@
+# `cargo deny check`, run in CI: known vulnerabilities, licences, and where
+# dependencies come from.
+#
+# No [graph] targets: several at once merge what each platform needs. CI runs
+# this once per release target, with `cargo deny --target <triple> check`.
+
+[advisories]
+# Only a direct dependency going unmaintained fails the build; deeper ones are
+# for the crates that pull them in to replace. That is `ttf-parser` at present,
+# through egui.
+unmaintained = "workspace"
+# Both are about reading XML that somebody else wrote. Here `quick-xml` only runs
+# while the Linux build compiles, on the protocol files of the Wayland crates.
+ignore = [
+    { id = "RUSTSEC-2026-0194", reason = "build-time only, on XML shipped with wayland-scanner" },
+    { id = "RUSTSEC-2026-0195", reason = "build-time only, on XML shipped with wayland-scanner" },
+]
+
+[licenses]
+# Everything permissive, and MPL for one small crate used as it is. OFL and the
+# Ubuntu font licence are for the fonts egui brings along; see licenses/.
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "LicenseRef-UFL-1.0",
+    "MIT",
+    "MPL-2.0",
+    "OFL-1.1",
+    "Unicode-3.0",
+    "Zlib",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

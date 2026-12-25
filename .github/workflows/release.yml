@@ -9,22 +9,34 @@ on:
     tags: ["v*"]
 
 permissions:
-  contents: write # needed to create the GitHub Release and upload assets
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The program shows the version in Cargo.toml and the files are named after
+  # the tag, so the two have to agree.
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: Compare the tag with Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::the tag is $GITHUB_REF_NAME but Cargo.toml says $version"
+            exit 1
+          fi
+
   # The same checks as every push to main, on the commit being released. If one
   # fails, nothing is built and nothing is published.
   check:
     uses: ./.github/workflows/ci.yml
-    permissions:
-      contents: read
 
   build:
     name: build ${{ matrix.label }}
-    needs: check
+    needs: [version, check]
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -72,13 +84,14 @@ jobs:
         # were tested, or no build.
         run: cargo build --release --locked -p gamegene-app --features watchpoints
 
+      # The licences of GameGene and of the fonts in it ask to go with every copy.
       - name: Package (Windows)
         if: runner.os == 'Windows'
-        run: Compress-Archive -Path target/release/${{ matrix.bin }} -DestinationPath $env:ASSET
+        run: Compress-Archive -Path target/release/${{ matrix.bin }}, LICENSE, licenses -DestinationPath $env:ASSET
 
       - name: Package (Linux)
         if: runner.os == 'Linux'
-        run: tar -czf "$ASSET" -C target/release ${{ matrix.bin }}
+        run: tar -czf "$ASSET" LICENSE licenses -C target/release ${{ matrix.bin }}
 
       # Publish a SHA-256 next to each archive so users can confirm the download
       # is byte-for-byte what CI built (see README → Antivirus false positives).
@@ -87,40 +100,55 @@ jobs:
         shell: bash
         run: sha256sum "$ASSET" > "$ASSET.sha256"
 
-      # Publish with the GitHub CLI (preinstalled on runners) instead of a
-      # third-party Node action, so there is nothing to keep bumping as GitHub
-      # deprecates Node runtimes. Both matrix jobs share one release: whichever
-      # runs first creates it, the other just uploads its asset.
-      - name: Publish to GitHub Release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.label }}
+          path: |
+            ${{ env.ASSET }}
+            ${{ env.ASSET }}.sha256
+          if-no-files-found: error
+          retention-days: 1 # only handed to the job below; the release keeps them
+
+  # Once, when every platform is built: a release with one of them missing was
+  # public for as long as the other took, or for good if it failed.
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # needed to create the GitHub Release and upload assets
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Check what was handed over
+        working-directory: dist
         run: |
-          tag="${GITHUB_REF_NAME}"
+          ls -l
+          [ "$(ls -- *.zip *.tar.gz | wc -l)" = 2 ]
+          sha256sum --check -- *.sha256
+
+      # Publish with the GitHub CLI (preinstalled on runners) instead of a
+      # third-party action, so there is nothing to keep bumping.
+      - name: Publish to GitHub Release
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" > /dev/null 2>&1; then
+            # This job was run again: the release is there, its files may not be.
+            gh release upload "$tag" dist/* --clobber
+            exit
+          fi
+          # What changed, as GitHub lists it, then the antivirus and checksum note.
+          gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$tag" --jq .body > notes.md
+          printf '\n\n' >> notes.md
+          cat .github/RELEASE_NOTES_FOOTER.md >> notes.md
           # A semver pre-release identifier (v0.22.0-rc.1) publishes as a
           # GitHub pre-release: it does not become "Latest", so a build made
           # for smoke-testing is never what a visitor downloads by default.
-          prerelease=""
-          case "$tag" in *-*) prerelease="--prerelease" ;; esac
-          gh release create "$tag" --title "$tag" --generate-notes $prerelease 2>/dev/null || true
-          gh release upload "$tag" "$ASSET" "$ASSET.sha256" --clobber
-
-      # Append the antivirus / checksum note to the auto-generated notes. Only
-      # the Linux job does this so the two matrix runners can't double-append;
-      # the guard makes a re-run idempotent. It reads the current body (which
-      # may not exist until the other job created the release), so it retries.
-      - name: Append antivirus note to release notes
-        if: runner.os == 'Linux'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          tag="${GITHUB_REF_NAME}"
-          for _ in 1 2 3 4 5; do
-            body=$(gh release view "$tag" --json body -q .body 2>/dev/null) && break
-            sleep 3
-          done
-          if ! grep -q "Antivirus note (false positive)" <<<"$body"; then
-            printf '%s\n\n%s\n' "$body" "$(cat .github/RELEASE_NOTES_FOOTER.md)" \
-              | gh release edit "$tag" --notes-file -
-          fi
+          prerelease=()
+          case "$tag" in *-*) prerelease=(--prerelease) ;; esac
+          gh release create "$tag" dist/* --verify-tag --title "$tag" \
+            --notes-file notes.md "${prerelease[@]}"
