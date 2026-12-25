@@ -377,6 +377,8 @@ pub struct Msg {
     /// Follows the result of a pointer search.
     pub ptr_limit: &'static str,
     pub need_address: &'static str,
+    /// A shortcut was tried that is also typed.
+    pub sc_plain_key: &'static str,
     pub ptr_need_address: &'static str,
     pub ptr_none_left: fn(usize, u64) -> String,
     pub ptr_left: fn(usize, usize, u64) -> String,

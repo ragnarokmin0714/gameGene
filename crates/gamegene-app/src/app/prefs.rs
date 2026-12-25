@@ -137,6 +137,9 @@ pub(super) struct PrefsPanel {
     generation: usize,
     /// The selected entry, by its exact stored name.
     selected: Option<Vec<u16>>,
+    /// Bring the selected entry into view: the editor opens over the end of the
+    /// list, where it may have been clicked.
+    show_selected: bool,
     input: String,
     note: Option<Note>,
     polled: Instant,
@@ -160,6 +163,7 @@ impl PrefsPanel {
             listed_for: None,
             generation: 0,
             selected: None,
+            show_selected: false,
             input: String::new(),
             note: None,
             polled: Instant::now(),
@@ -284,6 +288,7 @@ impl PrefsPanel {
             return;
         };
         self.selected = Some(row.pref.raw.name.clone());
+        self.show_selected = true;
         self.input = if editable(&row.pref.value) {
             row.pref.value.display()
         } else {
@@ -533,7 +538,11 @@ impl GameGeneApp {
                 // Its height is given, not taken from its content: content that
                 // outgrows its panel stretches the window, which never shrinks
                 // back, so each click would leave it bigger.
-                let height = if is_long(&panel.input) { 240.0 } else { 150.0 };
+                let height = match panel.selected {
+                    None => 36.0, // one line, saying to select something
+                    Some(_) if is_long(&panel.input) => 240.0,
+                    Some(_) => 150.0,
+                };
                 egui::TopBottomPanel::bottom("prefs-editor")
                     .frame(egui::Frame::none())
                     .exact_height(f32::min(height, ui.available_height() * 0.6))
@@ -542,11 +551,13 @@ impl GameGeneApp {
                         egui::ScrollArea::vertical()
                             .id_source("prefs-editor-scroll")
                             .auto_shrink([false, false])
+                            .min_scrolled_height(0.0) // else it outgrows one line
                             .show(ui, |ui| {
                                 act = editor(ui, panel, tr).or(act.take());
                             });
                     });
-                act = rows(ui, panel, tr).or(act.take());
+                let show = std::mem::take(&mut panel.show_selected);
+                act = rows(ui, panel, tr, show).or(act.take());
             });
 
         if let Some(act) = act {
@@ -619,7 +630,7 @@ fn changes_bar(ui: &mut egui::Ui, panel: &mut PrefsPanel, tr: &i18n::Tr) -> Opti
 
 /// The list: key, type, value. Painted by hand so that a row is one fixed-height
 /// click target however long its value is, and only the visible ones cost.
-fn rows(ui: &mut egui::Ui, panel: &PrefsPanel, tr: &i18n::Tr) -> Option<Act> {
+fn rows(ui: &mut egui::Ui, panel: &PrefsPanel, tr: &i18n::Tr, show_selected: bool) -> Option<Act> {
     let all = panel.loaded.as_ref().map_or(&[][..], |l| &l.rows);
     let mut act = None;
     let row_h = ui.spacing().interact_size.y;
@@ -663,6 +674,15 @@ fn rows(ui: &mut egui::Ui, panel: &PrefsPanel, tr: &i18n::Tr) -> Option<Act> {
         .id_source("prefs-list")
         .auto_shrink([false, false])
         .show_rows(ui, row_h, panel.listed.len(), |ui, range| {
+            let is_selected = |&i: &usize| panel.selected.as_ref() == Some(&all[i].pref.raw.name);
+            let at = (show_selected.then(|| panel.listed.iter().position(is_selected))).flatten();
+            if let Some(at) = at {
+                let top = ui.max_rect().left_top();
+                let down = (at as f32 - range.start as f32) * row_h;
+                let row =
+                    egui::Rect::from_min_size(top + egui::vec2(0.0, down), egui::vec2(1.0, row_h));
+                ui.scroll_to_rect(row, None);
+            }
             for &i in &panel.listed[range] {
                 let row = &all[i];
                 let (rect, resp) = ui.allocate_exact_size(
@@ -1199,5 +1219,52 @@ mod tests {
         app.prefs.apply().unwrap();
         let _ = ctx.run(Default::default(), |ctx| app.prefs_window(ctx));
         assert_eq!(stored(&store, &app.prefs, "gold"), text("7"));
+    }
+
+    /// With nothing selected the editor took 150 points to say so, and left two
+    /// rows of the list in the smallest window.
+    #[test]
+    fn the_list_has_the_room_until_something_is_selected() {
+        let dir = TempDir::new("prefs-room");
+        let (store, p) = panel(&dir);
+        for i in 0..60 {
+            store.set(&format!("key{i:02}"), text("1"));
+        }
+        let ctx = egui::Context::default();
+        let mut app = GameGeneApp::with_context(&ctx);
+        app.prefs = p;
+        app.prefs.show = true;
+        app.prefs.read().unwrap();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, crate::MIN_WINDOW.into());
+        // The names that can be read, after `frames` of them.
+        let names = |app: &mut GameGeneApp| {
+            let mut shapes = Vec::new();
+            for _ in 0..30 {
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                shapes = ctx.run(input, |ctx| app.prefs_window(ctx)).shapes;
+            }
+            let name = |s: &egui::epaint::ClippedShape| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text().starts_with("key") => {
+                    let line = t.visual_bounding_rect();
+                    let whole = s.clip_rect.y_range().contains(line.top())
+                        && s.clip_rect.y_range().contains(line.bottom());
+                    whole.then(|| t.galley.text().to_owned())
+                }
+                _ => None,
+            };
+            shapes.iter().filter_map(name).collect::<Vec<_>>()
+        };
+        let before = names(&mut app);
+        assert!(before.len() >= 5, "{before:?}");
+
+        // The editor opens where this one was.
+        let last = before.last().unwrap();
+        pick(&mut app.prefs, last);
+        let after = names(&mut app);
+        assert!(after.len() < before.len());
+        assert!(after.contains(last), "{last} is not in {after:?}");
     }
 }

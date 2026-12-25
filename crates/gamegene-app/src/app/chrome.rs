@@ -15,16 +15,28 @@ impl GameGeneApp {
             });
             if let Some((mods, key)) = captured {
                 if key != Key::Escape {
-                    self.keys
-                        .set(action, crate::settings::Hotkey::from_parts(mods, key));
+                    let hotkey = crate::settings::Hotkey::from_parts(mods, key);
+                    if !hotkey.is_no_typing() {
+                        // It would fire in the middle of a name or a number. Wait
+                        // for another one.
+                        self.status = self.tr().msg.sc_plain_key.into();
+                        return;
+                    }
+                    self.keys.set(action, hotkey);
                 }
                 self.capturing = None;
             }
             return; // don't also trigger actions while binding
         }
 
+        let typing = ctx.wants_keyboard_input();
         for action in Action::ALL {
-            if let Some(sc) = self.keys.get(action).to_shortcut() {
+            let hotkey = self.keys.get(action);
+            // Plain keys could be chosen up to 0.23.0-rc.7.
+            if typing && !hotkey.is_no_typing() {
+                continue;
+            }
+            if let Some(sc) = hotkey.to_shortcut() {
                 if ctx.input_mut(|i| i.consume_shortcut(&sc)) {
                     self.run_action(action);
                 }
@@ -312,5 +324,59 @@ mod tests {
                 assert!(last, "{} at {size:?}", lang.strings().sc_reset);
             }
         }
+    }
+
+    /// A letter on its own could be a shortcut, and then fired in the middle of
+    /// a name or a number.
+    #[test]
+    fn a_key_that_is_typed_is_no_shortcut() {
+        let ctx = egui::Context::default();
+        let mut app = GameGeneApp::with_context(&ctx);
+        let press = |app: &mut GameGeneApp, key, modifiers, in_a_box: bool| {
+            let input = egui::RawInput {
+                modifiers,
+                events: vec![Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                }],
+                ..Default::default()
+            };
+            let id = egui::Id::new("a box");
+            if in_a_box {
+                ctx.memory_mut(|m| m.request_focus(id));
+            }
+            let _ = ctx.run(input, |ctx| {
+                app.handle_shortcuts(ctx);
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut String::new()).id(id));
+                });
+            });
+        };
+        let none = egui::Modifiers::NONE;
+        app.capturing = Some(Action::ToggleMemory);
+        for (key, mods) in [(Key::M, none), (Key::M, egui::Modifiers::SHIFT)] {
+            press(&mut app, key, mods, false);
+            assert!(app.capturing.is_some(), "{key:?} was taken");
+            assert_eq!(app.status, app.tr().msg.sc_plain_key);
+        }
+        press(&mut app, Key::F8, none, false);
+        assert!(app.capturing.is_none());
+        assert_eq!(app.keys.get(Action::ToggleMemory).label(), "F8");
+        press(&mut app, Key::F8, none, true);
+        assert!(app.hex.show);
+
+        // One chosen before that was refused works, but not while typing.
+        let plain = crate::settings::Hotkey::from_parts(none, Key::M);
+        app.keys.set(Action::ToggleMemory, plain);
+        press(&mut app, Key::A, none, true);
+        press(&mut app, Key::M, none, true);
+        assert!(app.hex.show, "it fired in a text box");
+        ctx.memory_mut(|m| m.surrender_focus(egui::Id::new("a box")));
+        press(&mut app, Key::A, none, false);
+        press(&mut app, Key::M, none, false);
+        assert!(!app.hex.show);
     }
 }

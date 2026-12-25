@@ -321,6 +321,7 @@ pub(super) static JA: Tr = Tr {
         ptr_partial: |n| format!("キャンセルまでに見つかったポインタパス：{n} 件"),
         ptr_limit: "ポインタが多すぎるため、一部のパスが抜けている可能性があります。",
         need_address: "アドレスを16進数で入力してください（例：2A6F1C48A50）。",
+        sc_plain_key: "ショートカットには Ctrl か Alt、またはファンクションキーが必要です。ほかのキーは文字入力に使います。",
         ptr_need_address: "値の現在のアドレスを16進数で入力してください。",
         ptr_none_left: |before, addr| format!("{before} 件のパスはどれも {addr:#x} に届きません"),
         ptr_left: |left, before, addr| format!("{before} 件中 {left} 件のパスが {addr:#x} に届きます"),

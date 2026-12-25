@@ -64,6 +64,13 @@ impl Hotkey {
         }
     }
 
+    /// Whether pressing this is never part of writing something: it has Ctrl or
+    /// Alt in it, or it is a function key.
+    pub fn is_no_typing(&self) -> bool {
+        let function_key = (self.key.strip_prefix('F')).is_some_and(|n| n.parse::<u8>().is_ok());
+        self.ctrl || self.alt || function_key
+    }
+
     /// Reconstruct an egui shortcut, or `None` if the key name is unknown.
     pub fn to_shortcut(&self) -> Option<KeyboardShortcut> {
         let key = Key::from_name(&self.key)?;

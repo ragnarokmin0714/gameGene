@@ -299,6 +299,10 @@ breaking changes).
 - **An address can be typed with or without `0x` in every box**, and one that is no
   address is explained. *Find what accesses this* refused `0x…` and answered with
   the caption of the box; *Go to* in the memory viewer did nothing.
+- **The PlayerPrefs list has the window to itself until a value is selected.** The
+  empty editor below it left two rows in a small window.
+- **A plain letter can no longer be made a shortcut**, as it fired in the middle of
+  typing a name. One set earlier still works, but not while a box is active.
 - **The array window detected a multiple of the record size.** Records two or
   thirteen apart line up as well as neighbours do, and whichever repeated best
   by luck was taken: 16-byte records came out as 48 or 208. Of the sizes that
