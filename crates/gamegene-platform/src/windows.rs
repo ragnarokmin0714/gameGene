@@ -4,8 +4,8 @@
 //! `WriteProcessMemory` / `VirtualQueryEx` and the ToolHelp snapshot APIs for
 //! process and module enumeration.
 //!
-//! NOTE: this module only compiles on Windows and is not exercised by the
-//! Linux CI here — verify it on the target machine.
+//! NOTE: this module only compiles on Windows. `tests/selftest.rs` runs it
+//! against real processes in the Windows CI job; the dev box cannot.
 
 use super::module_cache::ModuleCache;
 use super::ProcessInfo;

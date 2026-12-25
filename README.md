@@ -110,8 +110,9 @@ processes usually work; if attach fails, check `kernel.yama.ptrace_scope`
 ### Other Linux
 
 Same as above, minus Proton — attach directly to a native Linux game process
-via the `/proc` backend. The included `linux_selftest` integration test scans
-and edits the test process's own memory to prove the backend end-to-end.
+via the `/proc` backend. The included `selftest` integration test attaches to a
+second process, reads and edits it, and so proves the backend end to end, on
+Linux and on Windows.
 
 ### macOS
 

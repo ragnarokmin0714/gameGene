@@ -9,8 +9,7 @@
 //!
 //! It measures the compute side of scanning (the `MockMemory` read is a cheap
 //! memcpy), so it reflects the inner-loop and parallelism work, not real
-//! process-read I/O — see `linux_selftest` for a throughput number over a real
-//! `/proc/self/mem`.
+//! process-read I/O.
 
 use gamegene_core::mock::MockMemory;
 use gamegene_core::scan::ScanSession;
