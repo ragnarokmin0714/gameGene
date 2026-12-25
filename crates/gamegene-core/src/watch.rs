@@ -11,7 +11,7 @@
 //! here is pure, so the aggregation and the address formatting — where the
 //! display bugs actually are — stay testable with no game running.
 
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::process::ModuleInfo;
 
@@ -248,7 +248,7 @@ pub fn describe_code_address(addr: u64, modules: &[ModuleInfo]) -> String {
     }
 }
 
-/// Shared stop flag and counter for a watch running on its own thread.
+/// Shared stop flag for a watch running on its own thread.
 ///
 /// Mirrors [`crate::scan::ScanControl`]: the UI holds one end, the debug loop
 /// polls the other. A watch differs from a scan in that it never finishes on
@@ -256,7 +256,6 @@ pub fn describe_code_address(addr: u64, modules: &[ModuleInfo]) -> String {
 #[derive(Debug, Default)]
 pub struct WatchControl {
     stop: AtomicBool,
-    seen: AtomicU64,
 }
 
 impl WatchControl {
@@ -271,14 +270,5 @@ impl WatchControl {
 
     pub fn is_stopped(&self) -> bool {
         self.stop.load(Ordering::Relaxed)
-    }
-
-    pub fn note_hit(&self) {
-        self.seen.fetch_add(1, Ordering::Relaxed);
-    }
-
-    /// Hits seen so far, for a live counter while the log is being drained.
-    pub fn seen(&self) -> u64 {
-        self.seen.load(Ordering::Relaxed)
     }
 }

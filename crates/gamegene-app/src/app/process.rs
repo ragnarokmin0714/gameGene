@@ -87,6 +87,7 @@ impl GameGeneApp {
         // Dropping the watch detaches its debugger.
         self.watch.job = None;
         self.watch.error = None;
+        self.watch.modules = None;
 
         self.hex.undo = None;
         self.hex.nibble = None;

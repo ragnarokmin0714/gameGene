@@ -163,7 +163,6 @@ impl Watch<'_> {
                 let exception = unsafe { event.u.Exception.ExceptionRecord };
                 match exception.ExceptionCode.0 as u32 {
                     EXCEPTION_SINGLE_STEP => {
-                        self.control.note_hit();
                         let hit = RawHit {
                             rip: exception.ExceptionAddress as u64,
                             thread_id,

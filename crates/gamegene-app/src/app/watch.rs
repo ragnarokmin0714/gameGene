@@ -3,9 +3,8 @@
 //!
 //! The engine is `gamegene_core::watch` (tested) and, on Windows, the debugger
 //! loop in `gamegene_platform::watch_win`; the [`WatchJob`] on this panel owns
-//! the worker thread. This file is just the panel: an address to watch, the
-//! access kind and width, and a table of hit sites that the job folds each
-//! frame. On a build without the backend the window still opens and explains
+//! the worker thread and folds the hits. This file is just the panel: an address
+//! to watch, the access kind and width, and a table of hit sites. On a build without the backend the window still opens and explains
 //! why nothing will be found — the panel is not compiled out.
 
 use super::*;
@@ -13,8 +12,9 @@ use super::*;
 use gamegene_core::watch::{
     describe_code_address, WatchKind, WatchRequest, WatchWidth, MAX_WATCHPOINTS,
 };
+use gamegene_core::ModuleInfo;
 
-use super::watch_job::WatchJob;
+use super::watch_job::{WatchEnd, WatchJob};
 
 /// State for the watchpoint window. Lives on [`GameGeneApp`] like every other
 /// panel's state (see the crate's "panel owns its state" convention).
@@ -27,6 +27,9 @@ pub(super) struct WatchPanel {
     pub width: WidthChoice,
     /// The live watch, if one is running. Dropping it detaches the debugger.
     pub job: Option<WatchJob>,
+    /// The game's modules, to name the sites by, and when they were listed:
+    /// asking the system walks everything the game has loaded.
+    pub modules: Option<(Instant, Vec<ModuleInfo>)>,
     /// Last error to show under the controls (bad address, unaligned, backend
     /// missing) — cleared when a fresh watch starts.
     pub error: Option<String>,
@@ -79,7 +82,22 @@ impl WidthChoice {
     }
 }
 
+/// How often the window looks for new hits, and how long a list of the game's
+/// modules is used for naming them.
+const WATCH_REPAINT: Duration = Duration::from_millis(100);
+const WATCH_MODULES: Duration = Duration::from_secs(1);
+
 impl GameGeneApp {
+    /// List the game's modules if there is no list yet, or an old one while new
+    /// hits can still come from a module loaded since.
+    fn refresh_watch_modules(&mut self, running: bool) {
+        let old = (self.watch.modules.as_ref())
+            .is_none_or(|(at, _)| running && at.elapsed() >= WATCH_MODULES);
+        if let (true, Some(source)) = (old, &self.source) {
+            self.watch.modules = Some((Instant::now(), source.modules()));
+        }
+    }
+
     /// Open the watchpoint window aimed at `addr`.
     pub(super) fn open_watch_at(&mut self, addr: u64) {
         self.watch.show = true;
@@ -110,6 +128,7 @@ impl GameGeneApp {
             return;
         }
         self.watch.error = None;
+        self.watch.modules = None;
         self.watch.job = Some(WatchJob::start(pid, vec![request]));
     }
 
@@ -125,29 +144,37 @@ impl GameGeneApp {
             return;
         }
 
-        // Fold this frame's hits in, and surface a finished job's terminal
-        // reason (unsupported build, attach failure) as the panel error.
+        // Surface how a finished job ended (unsupported build, attach failure)
+        // as the panel error.
+        let tr = self.tr();
+        let mut running = false;
         if let Some(job) = &mut self.watch.job {
-            job.pump();
-            match job.outcome() {
-                None | Some(Ok("")) => {}
-                Some(Ok(reason)) => self.watch.error = Some(reason.to_string()),
-                Some(Err(_)) => {
-                    self.watch.error = Some(self.lang.strings().msg.job_crashed.to_string());
+            match job.pump() {
+                None | Some(WatchEnd::Stopped) => {}
+                Some(WatchEnd::Unsupported) => {
+                    self.watch.error = Some(tr.watch_unsupported.to_string());
+                }
+                Some(WatchEnd::Failed(reason)) => self.watch.error = Some(reason),
+                Some(WatchEnd::Crashed) => {
+                    self.watch.error = Some(tr.msg.job_crashed.to_string());
                 }
             }
-            // A watch streams hits continuously; keep repainting so the table
-            // updates without needing mouse movement.
-            ctx.request_repaint();
+            running = job.is_running();
+            if running {
+                // The hits come without the mouse moving. Often enough to look
+                // live, and only for as long as there can be new ones.
+                ctx.request_repaint_after(WATCH_REPAINT);
+            }
+        }
+        let log = (self.watch.job.as_ref()).map(|job| job.log());
+        if log.as_ref().is_some_and(|log| !log.is_empty()) {
+            self.refresh_watch_modules(running);
         }
 
-        let tr = self.tr();
         let mut open = true;
         let mut start = false;
         let mut stop = false;
         let mut copy_site: Option<String> = None;
-
-        let running = self.watch.job.as_ref().is_some_and(|j| !j.is_finished());
 
         let max_size = ctx.screen_rect().shrink(24.0).size() - egui::vec2(16.0, 56.0);
         egui::Window::new(tr.watch_title)
@@ -219,17 +246,13 @@ impl GameGeneApp {
 
                 ui.separator();
 
-                // The hit table. Modules come from the attached source so a
-                // JIT address (no module) still shows as bare hex.
-                let modules = self
-                    .source
-                    .as_ref()
-                    .map(|s| s.modules())
-                    .unwrap_or_default();
+                // The hit table. An address in no module, which JIT-compiled code
+                // is, shows as bare hex.
+                let modules = (self.watch.modules.as_ref()).map_or(&[][..], |(_, m)| m);
 
-                match &self.watch.job {
-                    Some(job) if !job.log().is_empty() => {
-                        ui.label(format!("{} {}", job.seen(), tr.watch_total));
+                match &log {
+                    Some(log) if !log.is_empty() => {
+                        ui.label(format!("{} {}", log.total(), tr.watch_total));
                         ui.add_space(2.0);
                         egui::ScrollArea::vertical().show(ui, |ui| {
                             egui::Grid::new("watch-hits")
@@ -240,9 +263,9 @@ impl GameGeneApp {
                                     ui.strong(tr.watch_site_col);
                                     ui.strong(tr.watch_thread_col);
                                     ui.end_row();
-                                    for hit in job.log().hits() {
+                                    for hit in log.hits() {
                                         ui.monospace(format!("{}", hit.hits));
-                                        let site = describe_code_address(hit.rip, &modules);
+                                        let site = describe_code_address(hit.rip, modules);
                                         if ui
                                             .add(
                                                 egui::Label::new(
@@ -289,5 +312,140 @@ impl GameGeneApp {
             self.watch.show = false;
             self.watch.job = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_memory::TestMemory;
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const BASE: u64 = 0x10_000;
+
+    /// An app whose watch has seen three hits, and goes on until it is stopped.
+    /// The flag says that it has let go of the game.
+    fn watching(ctx: &egui::Context) -> (GameGeneApp, Arc<TestMemory>, Arc<AtomicBool>) {
+        let mem = Arc::new(TestMemory::new(BASE, 4096));
+        let mut app = GameGeneApp::with_context(ctx);
+        app.attached(mem.clone(), 1, "game.exe".into());
+        app.open_watch_at(BASE);
+        let detached = Arc::new(AtomicBool::new(false));
+        let flag = detached.clone();
+        app.watch.job = Some(WatchJob::spawn(move |control, log| {
+            for rip in [BASE + 8, BASE + 8, BASE + 64] {
+                log.lock().unwrap().record(rip, 7);
+            }
+            while !control.is_stopped() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            flag.store(true, Ordering::SeqCst);
+            WatchEnd::Stopped
+        }));
+        let job = app.watch.job.as_ref().unwrap();
+        while job.log().total() < 3 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        (app, mem, detached)
+    }
+
+    /// One frame, well after the one before but within the time of a click.
+    fn draw(
+        ctx: &egui::Context,
+        app: &mut GameGeneApp,
+        events: Vec<egui::Event>,
+    ) -> egui::FullOutput {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(ctx.input(|i| i.time) + 0.4),
+            events,
+            ..Default::default()
+        };
+        ctx.run(input, |ctx| app.watch_window(ctx))
+    }
+
+    /// The same; returns how soon the window asks for the next frame.
+    fn frame(ctx: &egui::Context, app: &mut GameGeneApp, events: Vec<egui::Event>) -> Duration {
+        let out = draw(ctx, app, events);
+        out.viewport_output[&egui::ViewportId::ROOT].repaint_delay
+    }
+
+    /// Closing the window ends the watch — a debugger must not stay attached to
+    /// a game the user has dismissed from view.
+    #[test]
+    fn closing_the_watch_window_detaches_from_the_game() {
+        let ctx = egui::Context::default();
+        let (mut app, _, detached) = watching(&ctx);
+        frame(&ctx, &mut app, vec![]);
+        frame(&ctx, &mut app, vec![]);
+        // The close button is a cross: the highest of the slanted lines.
+        let shapes = draw(&ctx, &mut app, vec![]).shapes;
+        let slanted = shapes.iter().filter_map(|s| match s.shape {
+            egui::Shape::LineSegment { points: [a, b], .. } if a.x != b.x && a.y != b.y => {
+                Some(a + (b - a) / 2.0)
+            }
+            _ => None,
+        });
+        let pos = (slanted.min_by(|a, b| a.y.total_cmp(&b.y))).expect("no close button");
+        assert!(app.watch.job.is_some() && !detached.load(Ordering::SeqCst));
+
+        frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(&ctx, &mut app, vec![press]);
+        }
+        assert!(!app.watch.show, "the click at {pos} closed nothing");
+        assert!(app.watch.job.is_none());
+        assert!(detached.load(Ordering::SeqCst));
+    }
+
+    /// A watch that had ended kept the whole app drawing at full speed, and
+    /// every one of those frames listed all of the game's modules.
+    #[test]
+    fn the_window_is_at_rest_once_the_watch_has_ended() {
+        let ctx = egui::Context::default();
+        let (mut app, mem, detached) = watching(&ctx);
+        mem.take_listings();
+        for _ in 0..20 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert!(frame(&ctx, &mut app, vec![]) <= WATCH_REPAINT);
+        assert!((1..10).contains(&mem.take_listings()));
+
+        app.stop_watch();
+        while !detached.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        while app.watch.job.as_ref().unwrap().is_running() {
+            frame(&ctx, &mut app, vec![]);
+        }
+        mem.take_listings();
+        frame(&ctx, &mut app, vec![]);
+        assert!(frame(&ctx, &mut app, vec![]) > Duration::from_secs(60));
+        assert_eq!(mem.take_listings(), 0);
+        // What it found is still there to read.
+        assert_eq!(app.watch.job.as_ref().unwrap().log().hits().len(), 2);
+        assert_eq!(app.watch.error, None);
+    }
+
+    #[test]
+    fn a_watch_that_breaks_down_says_so_once() {
+        let ctx = egui::Context::default();
+        let (mut app, ..) = watching(&ctx);
+        app.watch.job = Some(WatchJob::spawn(|_, _| panic!("a test of a crash")));
+        while app.watch.error.is_none() {
+            frame(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(app.watch.error.as_deref(), Some(app.tr().msg.job_crashed));
+        // A message that comes later is not written over by the old one.
+        app.watch.error = Some("later".into());
+        frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.watch.error.as_deref(), Some("later"));
     }
 }

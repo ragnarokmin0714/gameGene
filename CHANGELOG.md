@@ -289,6 +289,10 @@ breaking changes).
   cells in the array window. Only what is in view is now. A record size too long
   to read is refused, and fields close to the end of a memory region are told
   apart again; they all came out as Int32 there.
+- ***Find what accesses this* no longer keeps the PC busy after it has stopped.**
+  The window went on drawing at full speed until it was closed, and listed every
+  module of the game each time. Hits no longer pile up in memory while GameGene is
+  minimised, either.
 - **The array window detected a multiple of the record size.** Records two or
   thirteen apart line up as well as neighbours do, and whichever repeated best
   by luck was taken: 16-byte records came out as 48 or 208. Of the sizes that

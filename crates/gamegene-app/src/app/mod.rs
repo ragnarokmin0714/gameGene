@@ -1410,21 +1410,6 @@ mod tests {
         );
     }
 
-    /// Closing the window ends the watch — a debugger must not stay attached to
-    /// a game the user has dismissed from view.
-    #[test]
-    fn closing_the_watch_window_drops_the_job() {
-        let ctx = egui::Context::default();
-        let mut app = app_with_session(&ctx);
-        app.attach.pid = unwatchable();
-        app.open_watch_at(BASE);
-        app.start_watch();
-        // Simulate the window's close box.
-        app.watch.show = false;
-        app.watch.job = None;
-        assert!(app.watch.job.is_none());
-    }
-
     /// What the main screen shows at `size` on scan tab `tab`: every piece of
     /// text that is not cut off at the top or bottom, and those of them that
     /// their panel cuts off at the side.

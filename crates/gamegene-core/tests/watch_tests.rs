@@ -132,12 +132,6 @@ fn width_covers_the_value_being_watched() {
 fn the_control_flag_is_the_only_way_out() {
     let control = WatchControl::new();
     assert!(!control.is_stopped());
-    assert_eq!(control.seen(), 0);
-
-    control.note_hit();
-    control.note_hit();
-    assert_eq!(control.seen(), 2);
-
     control.request_stop();
     assert!(control.is_stopped());
 }
