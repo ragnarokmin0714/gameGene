@@ -91,7 +91,7 @@ impl GameGeneApp {
     /// replaced.
     fn hex_type_edit(&mut self, ctx: &egui::Context) {
         let Some(sel) = self.hex.sel else { return };
-        if ctx.wants_keyboard_input() || self.capturing.is_some() {
+        if !self.hex.typing || ctx.wants_keyboard_input() || self.capturing.is_some() {
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -168,6 +168,7 @@ impl GameGeneApp {
 
     pub(super) fn hex_window(&mut self, ctx: &egui::Context) {
         if !self.hex.show {
+            self.hex.typing = false;
             return;
         }
         self.hex_keyboard_nav(ctx);
@@ -186,7 +187,7 @@ impl GameGeneApp {
         // come back forever, with the bottom and the resize corner out of
         // reach. Clamp to the app window every frame.
         let max_size = ctx.screen_rect().shrink(24.0).size() - egui::vec2(16.0, 56.0);
-        egui::Window::new(tr.mem_title)
+        let window = egui::Window::new(tr.mem_title)
             .open(&mut open)
             .resizable(true)
             .default_width(560.0)
@@ -424,6 +425,13 @@ impl GameGeneApp {
                         grid_rect = Some(grid.response.rect);
                     });
             });
+
+        if let Some(at) =
+            ctx.input(|i| i.pointer.press_origin().filter(|_| i.pointer.any_pressed()))
+        {
+            let own = window.map(|w| w.response.layer_id);
+            self.hex.typing = own.is_some() && ctx.layer_id_at(at) == own;
+        }
 
         // Remember where the grid landed, for next frame's wheel routing. A
         // closed or scrolled-away grid clears it, so the wheel goes back to

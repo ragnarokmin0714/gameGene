@@ -295,6 +295,10 @@ struct HexView {
     /// Leftover wheel travel not yet worth a whole row, so a trackpad's fine
     /// scrolling accumulates instead of being rounded away every frame.
     scroll_accum: f32,
+    /// The last click landed in this window, so typed digits are meant for it.
+    /// Without this a number typed after clicking a button elsewhere went into
+    /// the game.
+    typing: bool,
     /// High nibble of a byte being typed over the hex grid, if any. A byte is
     /// written only once both digits are in, so a half-typed edit never reaches
     /// the game.
@@ -356,6 +360,7 @@ impl Default for HexView {
             more: false,
             grid_rect: None,
             scroll_accum: 0.0,
+            typing: false,
             nibble: None,
             undo: None,
         }
@@ -1090,6 +1095,7 @@ mod tests {
         app.hex.show = true;
         app.hex.addr = BASE;
         app.hex.sel = Some(BASE);
+        app.hex.typing = true;
         (app, mem)
     }
 
@@ -1139,6 +1145,55 @@ mod tests {
 
         assert_eq!(byte_at(&mem, BASE), 0xFF);
         assert_eq!(app.hex.sel, Some(BASE + 1));
+    }
+
+    /// With the viewer open beside it, a number typed after pressing *Next scan*
+    /// was written over the byte selected there.
+    #[test]
+    fn digits_reach_the_game_only_after_a_click_in_the_viewer() {
+        let ctx = egui::Context::default();
+        let (mut app, mem) = app_with_viewer(&ctx);
+        app.hex.typing = false;
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1240.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                app.scan_panel(ctx);
+                app.hex_window(ctx);
+            });
+            app.hex.grid_rect
+        };
+        frame(vec![]);
+        let grid = frame(vec![]).unwrap();
+        let digits = || vec![egui::Event::Text("4a".into())];
+
+        frame(digits());
+        assert_eq!(byte_at(&mem, BASE), 0, "nothing was clicked yet");
+        // The fourth cell of the first row, then the panel behind the window.
+        for (at, written) in [
+            (grid.left_top() + egui::vec2(190.0, 8.0), true),
+            (grid.right_bottom() + egui::vec2(300.0, 100.0), false),
+        ] {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(vec![egui::Event::PointerMoved(at)]);
+            frame(vec![button(true)]);
+            frame(vec![button(false)]);
+            mem.poke(BASE, &[0; 256]);
+            frame(digits());
+            let changed = (0..256).any(|i| byte_at(&mem, BASE + i) != 0);
+            assert_eq!(changed, written, "clicked at {at:?}");
+        }
     }
 
     #[test]
