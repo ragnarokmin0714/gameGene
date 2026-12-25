@@ -397,6 +397,10 @@ impl GameGeneApp {
                 // Put the session back regardless; narrowing mutates it in place.
                 let session = *session;
                 if cancelling {
+                    // Of a run of passes, all of it: the rest went on dropping
+                    // candidates after *Cancel*.
+                    self.scan.settle_left = 0;
+                    self.scan.settle_next = None;
                     self.status = msg.scan_cancelled.into();
                     self.scan.session = Some(session);
                     return;
@@ -1555,6 +1559,27 @@ mod tests {
         app.scan_tab = ScanTab::Value;
         app.reset_scan();
         assert!(offered(&click(&ctx, &mut app, "Int32")));
+    }
+
+    #[test]
+    fn cancel_ends_the_whole_run_of_settle_passes() {
+        let ctx = egui::Context::default();
+        let (mut app, _mem) = between_app(&ctx, &[1.0, 2.0]);
+        app.scan.mode = ScanMode::Unknown;
+        app.do_first_scan();
+        finish_scan(&mut app);
+        let candidates = app.scan.session.as_ref().unwrap().len();
+
+        app.start_settle_filter();
+        app.tick_settle_filter();
+        app.scan.job.as_mut().unwrap().request_cancel();
+        finish_scan(&mut app);
+        assert_eq!(app.scan.session.as_ref().unwrap().len(), candidates);
+
+        app.scan.settle_next = None; // the wait for the next pass is over
+        app.tick_settle_filter();
+        assert!(app.scan.job.is_none(), "{}", app.status);
+        assert_eq!(app.status, app.tr().msg.scan_cancelled);
     }
 
     #[test]

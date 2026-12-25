@@ -234,6 +234,8 @@ breaking changes).
   of the scan tab. Opening the viewer from a result or an entry sets that type.
 - ***Detect game* on the game already attached keeps the scan.** Pressing it again,
   or double-clicking the process, started over and dropped the narrowed results.
+- ***Cancel* stops *Drop moving* altogether.** It ended only the pass that was
+  running; the next one started a moment later and went on removing candidates.
 - **Changing the type in the middle of a scan no longer loses the candidates.**
   After an *Unknown initial value* scan as Int32, picking Float and scanning for a
   value broke the scan down, and everything found so far was gone. The type is now
