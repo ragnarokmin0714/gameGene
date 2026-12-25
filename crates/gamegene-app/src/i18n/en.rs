@@ -339,7 +339,7 @@ pub(super) static EN: Tr = Tr {
         arr_need_address: "Enter the address of the array in hex.",
         arr_found: |bytes, fields| format!("Records of {bytes} bytes, fields in each: {fields}"),
         arr_not_found: "The record size could not be detected. Type it in and press Apply.",
-        arr_bad_stride: "The stride must be a whole number, 4 or more.",
+        arr_bad_stride: |max| format!("The record size must be a whole number from 4 to {max}."),
         fill_no_array: "Detect an array first.",
         fill_whole_only: "Only whole-number fields can count up.",
         fill_bad_number: "Start and step must be whole numbers.",

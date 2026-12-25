@@ -40,6 +40,8 @@ mod process;
 mod scan;
 mod scan_job;
 mod table;
+#[cfg(test)]
+mod test_memory;
 mod types;
 mod watch;
 mod watch_job;

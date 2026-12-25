@@ -284,6 +284,11 @@ breaking changes).
   exception with no debugger left to handle it. If no thread can be watched, the
   window now says why. It also watches the *attached* process: it used whichever
   row was highlighted in the list.
+- **Long lists no longer slow the window down.** Every row was read from the game
+  and drawn on every frame, in view or not: up to 5,000 results, or thousands of
+  cells in the array window. Only what is in view is now. A record size too long
+  to read is refused, and fields close to the end of a memory region are told
+  apart again; they all came out as Int32 there.
 - **The array window detected a multiple of the record size.** Records two or
   thirteen apart line up as well as neighbours do, and whichever repeated best
   by luck was taken: 16-byte records came out as 48 or 208. Of the sizes that

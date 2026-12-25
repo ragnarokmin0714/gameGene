@@ -338,7 +338,7 @@ pub(super) static JA: Tr = Tr {
         arr_need_address: "配列のアドレスを16進数で入力してください。",
         arr_found: |bytes, fields| format!("1レコード {bytes} バイト、フィールド {fields} 個"),
         arr_not_found: "レコードサイズを検出できません。ストライドを入力して「適用」を押してください。",
-        arr_bad_stride: "ストライドは4以上の整数で入力してください。",
+        arr_bad_stride: |max| format!("ストライドは 4 から {max} までの整数で入力してください。"),
         fill_no_array: "先に配列を検出してください。",
         fill_whole_only: "インクリメントは整数のフィールドだけで使えます。",
         fill_bad_number: "開始とステップは整数で入力してください。",

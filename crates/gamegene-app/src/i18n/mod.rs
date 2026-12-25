@@ -395,7 +395,8 @@ pub struct Msg {
     pub arr_need_address: &'static str,
     pub arr_found: fn(usize, usize) -> String,
     pub arr_not_found: &'static str,
-    pub arr_bad_stride: &'static str,
+    /// The largest that is allowed.
+    pub arr_bad_stride: fn(usize) -> String,
     pub fill_no_array: &'static str,
     pub fill_whole_only: &'static str,
     pub fill_bad_number: &'static str,

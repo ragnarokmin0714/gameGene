@@ -47,18 +47,20 @@ impl GameGeneApp {
         if !self.struct_parse_base() {
             return;
         }
+        let opts = StrideOptions::default();
+        // A record longer than the window is read, and typed, from nothing.
+        let allowed = 4..=opts.window;
         let typed = self.dissect.stride_input.trim().parse::<usize>();
-        let Some(stride) = typed.ok().filter(|s| *s >= 4) else {
-            self.status = self.tr().msg.arr_bad_stride.into();
+        let Some(stride) = typed.ok().filter(|s| allowed.contains(s)) else {
+            self.status = (self.tr().msg.arr_bad_stride)(opts.window);
             return;
         };
         let Some(src) = self.source.as_deref() else {
             self.status = self.tr().msg.attach_first.into();
             return;
         };
-        let opts = StrideOptions::default();
         let mut buf = vec![0u8; opts.window];
-        let got = src.read(self.dissect.base, &mut buf).unwrap_or(0);
+        let got = read_prefix(src, self.dissect.base, &mut buf);
         buf.truncate(got);
         let records = (buf.len() / stride).max(1);
         self.dissect.stride = stride;
@@ -229,7 +231,6 @@ impl GameGeneApp {
                     return;
                 }
                 let src = self.source.as_deref();
-                let stride = self.dissect.stride as u64;
                 // Fill controls and the array grid share one scroll area, so
                 // the window resizes cleanly and nothing spills outside it.
                 egui::ScrollArea::both()
@@ -327,81 +328,9 @@ impl GameGeneApp {
                                     });
                             }
                         });
-                        // Show `rows` records on each side of the base address,
-                        // base centred, so context before it is visible too. The
-                        // base row is highlighted; header is grid row 0, so the
-                        // base sits at grid row 1 + rows.
-                        let back = self.dissect.rows;
-                        let anchor_row = 1 + back;
-                        let highlight = ui.visuals().selection.bg_fill;
-                        let faint = ui.visuals().faint_bg_color;
-                        let accent = ui.visuals().hyperlink_color;
-                        egui::Grid::new("arr_grid")
-                            .with_row_color(move |row, _style| {
-                                if row == anchor_row {
-                                    Some(highlight)
-                                } else if row % 2 == 1 {
-                                    Some(faint) // manual striping (row color replaces it)
-                                } else {
-                                    None
-                                }
-                            })
-                            .show(ui, |ui| {
-                                ui.strong(tr.arr_addr);
-                                for f in &self.dissect.fields {
-                                    ui.strong(format!("+{:X} {}", f.offset, f.ty.label()));
-                                }
-                                ui.end_row();
-
-                                let h = ui.spacing().interact_size.y;
-                                for r in -(back as i64)..=(back as i64) {
-                                    let row_addr = if r >= 0 {
-                                        self.dissect.base.checked_add(r as u64 * stride)
-                                    } else {
-                                        self.dissect.base.checked_sub((-r) as u64 * stride)
-                                    };
-                                    let Some(row_addr) = row_addr else {
-                                        // Base is near the bottom of the address
-                                        // space; keep the grid rectangular.
-                                        ui.monospace("—");
-                                        for _ in &self.dissect.fields {
-                                            ui.label("");
-                                        }
-                                        ui.end_row();
-                                        continue;
-                                    };
-                                    let is_anchor = r == 0;
-                                    let addr_text = format!("{row_addr:012X}");
-                                    if is_anchor {
-                                        ui.monospace(
-                                            RichText::new(addr_text).color(accent).strong(),
-                                        );
-                                    } else {
-                                        ui.monospace(addr_text);
-                                    }
-                                    for f in &self.dissect.fields {
-                                        let addr = row_addr + f.offset as u64;
-                                        let full = src
-                                            .and_then(|s| read_value(s, addr, f.ty))
-                                            .map(|v| v.display())
-                                            .unwrap_or_else(|| "—".into());
-                                        // Truncate long values (e.g. floats with
-                                        // many decimals) so a cell can't widen the
-                                        // grid; the full value shows on hover.
-                                        let shown = short_value(&full, 10);
-                                        let resp = ui
-                                            .add_sized([92.0, h], egui::Button::new(shown).small());
-                                        if resp.clicked() {
-                                            add = Some((addr, f.ty));
-                                        }
-                                        resp.on_hover_text(format!(
-                                            "{addr:#014X}\n{full} — {}",
-                                            tr.arr_cell_hint
-                                        ));
-                                    }
-                                    ui.end_row();
-                                }
-                            });
+                        if let Some(cell) = array_grid(ui, tr, src, &self.dissect) {
+                            add = Some(cell);
+                        }
                     });
             });
 
@@ -427,5 +356,258 @@ impl GameGeneApp {
             self.fill_undo();
         }
         self.dissect.show = open;
+    }
+}
+
+/// Width of one field in the grid. All are the same, so that the ones out of
+/// view can be left out without moving the rest.
+const CELL_WIDTH: f32 = 92.0;
+
+/// The records around the base address, one a row; returns the cell that was
+/// clicked. Only the cells in view are read and drawn: 257 rows of 128 fields
+/// took 45 ms a frame.
+fn array_grid(
+    ui: &mut egui::Ui,
+    tr: &i18n::Tr,
+    src: Option<&dyn MemorySource>,
+    array: &DissectPanel,
+) -> Option<(u64, ValueType)> {
+    let gap = ui.spacing().item_spacing;
+    let height = ui.spacing().interact_size.y;
+    let address_width = text_width(ui, "000000000000", egui::TextStyle::Monospace) + gap.x;
+    let (cell, line) = (CELL_WIDTH + gap.x, height + gap.y);
+    // `rows` records on each side of the base address, so that what comes before
+    // it is in view too, below a line of headings.
+    let back = array.rows as i64;
+    let lines = 2 * array.rows + 2;
+    let size = egui::vec2(
+        address_width + cell * array.fields.len() as f32,
+        line * lines as f32,
+    );
+    let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let view = ui.clip_rect().intersect(area);
+    if !view.is_positive() {
+        return None;
+    }
+    let within = |from: f32, to: f32, step: f32, count: usize| {
+        let first = (from / step).max(0.0) as usize;
+        first.min(count)..((to / step).max(0.0).ceil() as usize).min(count)
+    };
+    let shown_lines = within(
+        view.top() - area.top(),
+        view.bottom() - area.top(),
+        line,
+        lines,
+    );
+    let left = area.left() + address_width;
+    let shown_fields = within(
+        view.left() - left,
+        view.right() - left,
+        cell,
+        array.fields.len(),
+    );
+
+    let mut clicked = None;
+    for at in shown_lines {
+        let top = area.top() + line * at as f32;
+        let place = |x: f32, width: f32| {
+            egui::Rect::from_min_size(egui::pos2(x, top), egui::vec2(width, height))
+        };
+        let record = at as i64 - 1 - back;
+        let whole = place(area.left(), area.width()).expand2(egui::vec2(0.0, gap.y / 2.0));
+        if at > 0 && record == 0 {
+            let colour = ui.visuals().selection.bg_fill;
+            ui.painter().rect_filled(whole, 2.0, colour);
+        } else if at % 2 == 1 {
+            let colour = ui.visuals().faint_bg_color;
+            ui.painter().rect_filled(whole, 2.0, colour);
+        }
+
+        // Near the bottom or the top of the address space there is no record.
+        let start = array
+            .base
+            .checked_add_signed(record.saturating_mul(array.stride as i64));
+        let heading = match start {
+            _ if at == 0 => RichText::new(tr.arr_addr).strong(),
+            None => RichText::new("—").monospace(),
+            Some(a) if record == 0 => RichText::new(format!("{a:012X}"))
+                .monospace()
+                .color(ui.visuals().hyperlink_color)
+                .strong(),
+            Some(a) => RichText::new(format!("{a:012X}")).monospace(),
+        };
+        in_cell(ui, place(area.left(), address_width - gap.x), heading);
+
+        for i in shown_fields.clone() {
+            let f = array.fields[i];
+            let rect = place(left + cell * i as f32, CELL_WIDTH);
+            if at == 0 {
+                let text = format!("+{:X} {}", f.offset, f.ty.label());
+                in_cell(ui, rect, RichText::new(text).strong());
+                continue;
+            }
+            let Some(addr) = start.and_then(|a| a.checked_add(f.offset as u64)) else {
+                continue;
+            };
+            let full = src
+                .and_then(|s| read_value(s, addr, f.ty))
+                .map(|v| v.display())
+                .unwrap_or_else(|| "—".into());
+            // Long values (floats with many decimals) are cut to fit the cell;
+            // the full value shows on hover.
+            let resp = ui.put(rect, egui::Button::new(short_value(&full, 10)).small());
+            if resp.clicked() {
+                clicked = Some((addr, f.ty));
+            }
+            resp.on_hover_ui(|ui| {
+                ui.label(format!("{addr:#014X}\n{full} — {}", tr.arr_cell_hint));
+            });
+        }
+    }
+    clicked
+}
+
+/// Text at the left of a cell, cut to fit.
+fn in_cell(ui: &mut egui::Ui, rect: egui::Rect, text: RichText) {
+    let mut cell = ui.child_ui(rect, egui::Layout::left_to_right(egui::Align::Center), None);
+    cell.add(egui::Label::new(text).truncate());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::test_memory::TestMemory;
+    use super::*;
+    use egui::epaint::Shape;
+
+    const BASE: u64 = 0x10_000;
+
+    fn array_app(ctx: &egui::Context, mem: Arc<TestMemory>, at: u64) -> GameGeneApp {
+        let mut app = GameGeneApp::with_context(ctx);
+        app.attached(mem, 1, "game.exe".into());
+        app.dissect.show = true;
+        app.dissect.base = at;
+        app.dissect.base_input = format!("{at:X}");
+        app
+    }
+
+    /// One frame; returns the texts drawn and where they are.
+    fn frame(
+        ctx: &egui::Context,
+        app: &mut GameGeneApp,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1000.0, 700.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let shapes = ctx.run(input, |ctx| app.struct_window(ctx)).shapes;
+        let text = |s: egui::epaint::ClippedShape| match s.shape {
+            Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+            _ => None,
+        };
+        shapes.into_iter().filter_map(text).collect()
+    }
+
+    fn wheel(over: egui::Pos2, delta: egui::Vec2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(over),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                modifiers: Default::default(),
+            },
+        ]
+    }
+
+    #[test]
+    fn only_the_cells_in_view_are_read_and_all_can_be_reached() {
+        let ctx = egui::Context::default();
+        let mem = Arc::new(TestMemory::new(BASE, 1 << 18));
+        let at = BASE + 512 * 200;
+        // The last field of the last record.
+        let far = at + 512 * 128 + 127 * 4;
+        mem.mem.poke(far, &77_777i32.to_le_bytes());
+        let mut app = array_app(&ctx, mem.clone(), at);
+        app.dissect.stride = 512;
+        app.dissect.rows = 128;
+        app.dissect.fields = (0..128)
+            .map(|i| Field {
+                offset: i * 4,
+                ty: ValueType::I32,
+            })
+            .collect();
+
+        for _ in 0..3 {
+            frame(&ctx, &mut app, vec![]);
+        }
+        mem.take_reads();
+        let texts = frame(&ctx, &mut app, vec![]);
+        let reads = mem.take_reads();
+        assert!((20..600).contains(&reads), "{reads} reads for one frame");
+        let first = (texts.iter().find(|(t, _)| t == "+0 Int32")).expect("no heading");
+
+        let over = first.1.center();
+        let mut texts = Vec::new();
+        for _ in 0..40 {
+            texts = frame(
+                &ctx,
+                &mut app,
+                wheel(over, egui::vec2(-20_000.0, -20_000.0)),
+            );
+        }
+        let cell = (texts.iter().find(|(t, _)| t == "77777"))
+            .unwrap_or_else(|| panic!("the last cell is not in view: {texts:?}"));
+
+        // A click takes the address that belongs to the cell.
+        let pos = cell.1.center();
+        frame(&ctx, &mut app, vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            let press = egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(&ctx, &mut app, vec![press]);
+        }
+        assert!(app.cheats.pending_add == Some((far, ValueType::I32)));
+    }
+
+    /// Windows refuses a read that runs past the end of a region as a whole, and
+    /// every field was then taken for an Int32.
+    #[test]
+    fn fields_are_told_apart_close_to_the_end_of_a_region() {
+        let ctx = egui::Context::default();
+        let mem = Arc::new(TestMemory::new(BASE, 8192));
+        let at = BASE + 4096;
+        for i in 0..64u64 {
+            let record = at + 16 * i;
+            mem.mem.poke(record, &(i as i32 + 1).to_le_bytes());
+            mem.mem.poke(record + 4, &(1.5 + i as f32).to_le_bytes());
+        }
+        let mut app = array_app(&ctx, mem, at);
+        app.dissect.stride_input = "16".into();
+        app.struct_apply_stride();
+        assert_eq!(app.dissect.fields[1].ty, ValueType::F32);
+    }
+
+    #[test]
+    fn a_record_longer_than_what_is_read_is_refused() {
+        let ctx = egui::Context::default();
+        let mem = Arc::new(TestMemory::new(BASE, 1 << 16));
+        let mut app = array_app(&ctx, mem, BASE);
+        for bad in ["3", "8193", "40960", "x"] {
+            app.dissect.stride_input = bad.into();
+            app.struct_apply_stride();
+            assert!(app.dissect.fields.is_empty(), "{bad} was taken");
+            assert!(app.status.contains("8192"), "{}", app.status);
+        }
+        app.dissect.stride_input = "8192".into();
+        app.struct_apply_stride();
+        assert_eq!(app.dissect.stride, 8192);
     }
 }

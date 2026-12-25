@@ -338,7 +338,7 @@ pub(super) static ZH: Tr = Tr {
         arr_need_address: "請輸入陣列的位址（十六進位）。",
         arr_found: |bytes, fields| format!("每筆記錄 {bytes} bytes，有 {fields} 個欄位"),
         arr_not_found: "偵測不到記錄大小。請自己填入間距，再按「套用」。",
-        arr_bad_stride: "間距必須是 4 以上的整數。",
+        arr_bad_stride: |max| format!("間距必須是 4 到 {max} 的整數。"),
         fill_no_array: "請先偵測陣列。",
         fill_whole_only: "遞增只能用在整數欄位。",
         fill_bad_number: "起始和級距必須是整數。",

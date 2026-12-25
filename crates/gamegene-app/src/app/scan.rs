@@ -900,42 +900,33 @@ impl GameGeneApp {
             + 2.0 * ui.spacing().button_padding.x; // it is a selectable label
         let (room, add) = row_room(ui, tr, address, 60.0);
         let preview_width = room.clamp(40.0, 300.0);
-        egui::ScrollArea::vertical()
-            .id_source("find_results")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Grid::new("find_grid")
-                    .num_columns(3)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for hit in &self.find.results {
-                            let selected = self.find.pinned == Some(hit.addr);
-                            let label = if hit.encoding.is_empty() {
-                                format!("{:#014x}", hit.addr)
-                            } else {
-                                // The encoding is output, not a question: it
-                                // says which representation this game used.
-                                format!("{:#014x}  {}", hit.addr, hit.encoding)
-                            };
-                            if ui
-                                .selectable_label(selected, RichText::new(label).monospace())
-                                .on_hover_text(tr.find_row_hint)
-                                .clicked()
-                            {
-                                pin_addr = Some(hit.addr);
-                            }
-                            ui.add_sized(
-                                [preview_width, ui.spacing().interact_size.y],
-                                egui::Label::new(RichText::new(&hit.preview).monospace())
-                                    .truncate(),
-                            );
-                            if ui.small_button(add).on_hover_text(tr.add_table).clicked() {
-                                find_add = Some(hit.addr);
-                            }
-                            ui.end_row();
-                        }
-                    });
-            });
+        let found = &self.find.results;
+        row_list(ui, "find_results", 3, found.len(), |ui, i| {
+            let hit = &found[i];
+            let selected = self.find.pinned == Some(hit.addr);
+            let label = if hit.encoding.is_empty() {
+                format!("{:#014x}", hit.addr)
+            } else {
+                // The encoding is output, not a question: it
+                // says which representation this game used.
+                // Padded, so that the columns do not move while scrolling.
+                format!("{:#014x}  {:<6}", hit.addr, hit.encoding)
+            };
+            if ui
+                .selectable_label(selected, RichText::new(label).monospace())
+                .on_hover_text(tr.find_row_hint)
+                .clicked()
+            {
+                pin_addr = Some(hit.addr);
+            }
+            ui.add_sized(
+                [preview_width, ui.spacing().interact_size.y],
+                egui::Label::new(RichText::new(&hit.preview).monospace()).truncate(),
+            );
+            if ui.small_button(add).on_hover_text(tr.add_table).clicked() {
+                find_add = Some(hit.addr);
+            }
+        });
 
         if do_find {
             self.do_find();
@@ -1062,63 +1053,33 @@ impl GameGeneApp {
         let (room, add) = row_room(ui, tr, address, 100.0);
         let value_width = (room / 2.0).clamp(50.0, 90.0);
         let offsets_width = (room - value_width).clamp(50.0, 150.0);
-        egui::ScrollArea::vertical()
-            .id_source("group_results")
-            .max_height(ui.available_height())
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Grid::new("group_results_grid")
-                    .num_columns(4)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for hit in &self.group.results {
-                            let address = hit.anchor;
-                            let resp = ui
-                                .add(
-                                    egui::Label::new(
-                                        RichText::new(format!("{address:#014x}")).monospace(),
-                                    )
-                                    .sense(egui::Sense::click()),
-                                )
-                                .on_hover_text(tr.row_hint);
-                            if resp.double_clicked() {
-                                add_addr = Some(address);
-                            }
-                            resp.context_menu(|ui| {
-                                if ui.button(tr.add_table).clicked() {
-                                    add_addr = Some(address);
-                                    ui.close_menu();
-                                }
-                                if ui.button(tr.mem_view).clicked() {
-                                    goto_addr = Some(address);
-                                    ui.close_menu();
-                                }
-                            });
-                            let now = src
-                                .and_then(|s| read_value(s, address, vt))
-                                .map(|v| v.display())
-                                .unwrap_or_else(|| "—".into());
-                            ui.add_sized(
-                                [value_width, ui.spacing().interact_size.y],
-                                egui::Label::new(&now).truncate(),
-                            )
-                            .on_hover_text(&now);
-                            // Where the other values sit relative to the anchor
-                            // — the group's layout, no Dissect needed (Dissect
-                            // is for repeating arrays, not a single struct).
-                            let (cells, lines) = group_offsets(src, vt, hit);
-                            ui.add_sized(
-                                [offsets_width, ui.spacing().interact_size.y],
-                                egui::Label::new(RichText::new(cells).monospace()).truncate(),
-                            )
-                            .on_hover_text(format!("{}\n{lines}", tr.group_others_hint));
-                            if ui.small_button(add).on_hover_text(tr.add_table).clicked() {
-                                add_addr = Some(address);
-                            }
-                            ui.end_row();
-                        }
-                    });
-            });
+        let found = &self.group.results;
+        row_list(ui, "group_results", 4, found.len(), |ui, i| {
+            let hit = &found[i];
+            let address = hit.anchor;
+            address_cell(ui, tr, address, &mut add_addr, &mut goto_addr);
+            let now = src
+                .and_then(|s| read_value(s, address, vt))
+                .map(|v| v.display())
+                .unwrap_or_else(|| "—".into());
+            ui.add_sized(
+                [value_width, ui.spacing().interact_size.y],
+                egui::Label::new(&now).truncate(),
+            )
+            .on_hover_text(&now);
+            // Where the other values sit relative to the anchor
+            // — the group's layout, no Dissect needed (Dissect
+            // is for repeating arrays, not a single struct).
+            let (cells, lines) = group_offsets(src, vt, hit);
+            ui.add_sized(
+                [offsets_width, ui.spacing().interact_size.y],
+                egui::Label::new(RichText::new(cells).monospace()).truncate(),
+            )
+            .on_hover_text(format!("{}\n{lines}", tr.group_others_hint));
+            if ui.small_button(add).on_hover_text(tr.add_table).clicked() {
+                add_addr = Some(address);
+            }
+        });
         if let Some(addr) = add_addr {
             self.add_to_table(addr, self.group.value_type);
         }
@@ -1144,75 +1105,101 @@ impl GameGeneApp {
         let address = text_width(ui, "0x000000000000", egui::TextStyle::Monospace);
         let (room, add) = row_room(ui, tr, address, 50.0);
         let value_width = room.clamp(50.0, 90.0);
-        egui::ScrollArea::vertical()
-            .id_source(id)
-            .max_height(ui.available_height())
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                egui::Grid::new(format!("{id}_grid"))
-                    .num_columns(3)
-                    .striped(true)
-                    .show(ui, |ui| {
-                        for &address in addrs {
-                            // Double-click a row to add it; right-click for a
-                            // menu (add / open in the memory viewer).
-                            let resp = ui
-                                .add(
-                                    egui::Label::new(
-                                        RichText::new(format!("{address:#014x}")).monospace(),
-                                    )
-                                    .sense(egui::Sense::click()),
-                                )
-                                .on_hover_text(tr.row_hint);
-                            if resp.double_clicked() {
-                                add_addr = Some(address);
-                            }
-                            resp.context_menu(|ui| {
-                                if ui.button(tr.add_table).clicked() {
-                                    add_addr = Some(address);
-                                    ui.close_menu();
-                                }
-                                if ui.button(tr.mem_view).clicked() {
-                                    goto_addr = Some(address);
-                                    ui.close_menu();
-                                }
-                            });
-                            // Read the whole slot, not just the displayed type, so
-                            // hovering can answer "what else could these bytes
-                            // be?" — the question you hit when a float shows up
-                            // in an Int32 column as 1157984256 and means 2135.
-                            let slot = src.and_then(|s| read_slot(s, address));
-                            let now = slot
-                                .and_then(|(len, buf)| {
-                                    (len >= vt.size())
-                                        .then(|| ScanValue::from_le_bytes(vt, &buf).display())
-                                })
-                                .unwrap_or_else(|| "—".into());
-                            // Fixed width so a live value changing length does not
-                            // reflow the grid and shake the list; long values
-                            // (many decimals) truncate, full value on hover.
-                            ui.add_sized(
-                                [value_width, ui.spacing().interact_size.y],
-                                egui::Label::new(&now).truncate(),
-                            )
-                            .on_hover_ui(|ui| {
-                                ui.monospace(&now);
-                                let Some((len, buf)) = slot else { return };
-                                ui.separator();
-                                ui.label(RichText::new(tr.as_types).weak());
-                                for (ty, v) in interpret(&buf[..len]) {
-                                    ui.monospace(format!("{:<7}{}", ty.label(), v.display()));
-                                }
-                            });
-                            if ui.small_button(add).on_hover_text(tr.add_table).clicked() {
-                                add_addr = Some(address);
-                            }
-                            ui.end_row();
-                        }
-                    });
+        row_list(ui, id, 3, addrs.len(), |ui, i| {
+            let address = addrs[i];
+            address_cell(ui, tr, address, &mut add_addr, &mut goto_addr);
+            // Read the whole slot, not just the displayed type, so
+            // hovering can answer "what else could these bytes
+            // be?" — the question you hit when a float shows up
+            // in an Int32 column as 1157984256 and means 2135.
+            let slot = src.and_then(|s| read_slot(s, address));
+            let now = slot
+                .and_then(|(len, buf)| {
+                    (len >= vt.size()).then(|| ScanValue::from_le_bytes(vt, &buf).display())
+                })
+                .unwrap_or_else(|| "—".into());
+            // Fixed width so a live value changing length does not
+            // reflow the grid and shake the list; long values
+            // (many decimals) truncate, full value on hover.
+            ui.add_sized(
+                [value_width, ui.spacing().interact_size.y],
+                egui::Label::new(&now).truncate(),
+            )
+            .on_hover_ui(|ui| {
+                ui.monospace(&now);
+                let Some((len, buf)) = slot else { return };
+                ui.separator();
+                ui.label(RichText::new(tr.as_types).weak());
+                for (ty, v) in interpret(&buf[..len]) {
+                    ui.monospace(format!("{:<7}{}", ty.label(), v.display()));
+                }
             });
+            if ui.small_button(add).on_hover_text(tr.add_table).clicked() {
+                add_addr = Some(address);
+            }
+        });
         (add_addr, goto_addr)
     }
+}
+
+/// A scrolling list of rows, one height each, that calls `row` only for those in
+/// view: every row reads the game's memory, and a list of thousands did so for
+/// all of them on every frame.
+fn row_list(
+    ui: &mut egui::Ui,
+    id: &str,
+    columns: usize,
+    total: usize,
+    mut row: impl FnMut(&mut egui::Ui, usize),
+) {
+    let text = ui.text_style_height(&egui::TextStyle::Monospace);
+    let height = (text + 2.0 * ui.spacing().button_padding.y).max(ui.spacing().interact_size.y);
+    egui::ScrollArea::vertical()
+        .id_source(id)
+        .auto_shrink([false, false])
+        .show_rows(ui, height, total, |ui, shown| {
+            egui::Grid::new((id, "grid"))
+                .num_columns(columns)
+                .min_row_height(height)
+                .striped(true)
+                .start_row(shown.start)
+                .show(ui, |ui| {
+                    for i in shown {
+                        row(ui, i);
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
+/// The address at the start of a result: a double click adds it to the table, a
+/// right click opens a menu. The menu belongs to the address and not to the
+/// place on screen, so it stays with its row while the list scrolls.
+fn address_cell(
+    ui: &mut egui::Ui,
+    tr: &i18n::Tr,
+    address: u64,
+    add: &mut Option<u64>,
+    goto: &mut Option<u64>,
+) {
+    let text = RichText::new(format!("{address:#014x}")).monospace();
+    let rect = ui.add(egui::Label::new(text).selectable(false)).rect;
+    let resp = ui
+        .interact(rect, ui.id().with(address), egui::Sense::click())
+        .on_hover_text(tr.row_hint);
+    if resp.double_clicked() {
+        *add = Some(address);
+    }
+    resp.context_menu(|ui| {
+        if ui.button(tr.add_table).clicked() {
+            *add = Some(address);
+            ui.close_menu();
+        }
+        if ui.button(tr.mem_view).clicked() {
+            *goto = Some(address);
+            ui.close_menu();
+        }
+    });
 }
 
 /// What the drop-fluctuating-values filter should do this frame.
@@ -1398,6 +1385,7 @@ fn group_offsets(
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_memory::TestMemory;
     use super::*;
     use egui::epaint::Shape;
     use gamegene_core::mock::MockMemory;
@@ -1931,5 +1919,61 @@ mod tests {
     #[test]
     fn group_query_rejects_junk() {
         assert!(parse_group_query(Lang::En.strings(), ValueType::I32, "100 abc").is_err());
+    }
+
+    /// Every row read the game's memory on every frame, in view or not: 5,000
+    /// results took 18 ms a frame.
+    #[test]
+    fn only_the_results_in_view_are_read_and_all_can_be_reached() {
+        let ctx = egui::Context::default();
+        let mem = Arc::new(TestMemory::new(BASE, 1 << 16));
+        let mut app = GameGeneApp::with_context(&ctx);
+        app.attached(mem.clone(), 1, "game.exe".into());
+        app.scan.mode = ScanMode::Unknown;
+        app.do_first_scan();
+        let shown = finish_scan(&mut app);
+        assert_eq!(shown.len(), 5000);
+
+        let addresses = |app: &mut GameGeneApp, events: Vec<egui::Event>| {
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0));
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let shapes = ctx.run(input, |ctx| app.scan_panel(ctx)).shapes;
+            let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+                Shape::Text(t) if t.galley.text().starts_with("0x0") => {
+                    Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                }
+                _ => None,
+            };
+            shapes.iter().filter_map(text).collect::<Vec<_>>()
+        };
+        addresses(&mut app, vec![]);
+        mem.take_reads();
+        let top = addresses(&mut app, vec![]);
+        assert_eq!(top[0].0, format!("{:#014x}", shown[0]));
+        assert!(top.len() > 5, "{top:?}");
+        assert!(mem.take_reads() < 100);
+
+        // The wheel moves a list as long as all of the rows.
+        let over = top[3].1.center();
+        let mut last = Vec::new();
+        for _ in 0..60 {
+            last = addresses(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(over),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: egui::vec2(0.0, -20_000.0),
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        let end = format!("{:#014x}", shown[4999]);
+        assert!(last.iter().any(|(t, _)| *t == end), "{last:?}");
     }
 }

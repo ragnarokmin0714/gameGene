@@ -22,6 +22,21 @@ pub(super) struct Loaded {
     pub dir: PathBuf,
     pub set: AssemblySet,
     pub report: LoadReport,
+    /// How many types the game itself has. Counted once: naming and sorting
+    /// ten thousand types took over 2 ms of every frame.
+    game_types: usize,
+}
+
+impl Loaded {
+    fn new(dir: PathBuf, set: AssemblySet, report: LoadReport) -> Self {
+        let game_types = list_types(&set, &report.roots, false, "").len();
+        Loaded {
+            dir,
+            set,
+            report,
+            game_types,
+        }
+    }
 }
 
 /// State for the type browser window.
@@ -94,11 +109,7 @@ pub(super) fn load_managed(dir: &Path) -> Loaded {
             .get(&name.to_ascii_lowercase())
             .and_then(|p| std::fs::read(p).ok())
     });
-    Loaded {
-        dir: dir.to_path_buf(),
-        set,
-        report,
-    }
+    Loaded::new(dir.to_path_buf(), set, report)
 }
 
 /// The types the list shows: the game's own (or everything), minus what has
@@ -351,13 +362,12 @@ impl GameGeneApp {
                 };
                 let set = &loaded.set;
 
-                let game_types = list_types(set, &loaded.report.roots, false, "").len();
                 ui.label(format!(
                     "{}  ·  {} {}  ·  {} {}",
                     loaded.dir.display(),
                     set.assemblies().len(),
                     tr.types_assemblies,
-                    game_types,
+                    loaded.game_types,
                     tr.types_game_types
                 ));
                 // Said either way: with nothing here, "none missing" and "not
@@ -824,14 +834,14 @@ mod tests {
             explicit_offset: None,
         };
         player.fields = vec![field("gold", SigType::I4), field("hp", SigType::R4)];
-        app.types.loaded = Some(Loaded {
-            dir: dir.clone(),
-            set: AssemblySet::from(assembly("Assembly-CSharp", vec![player])),
-            report: LoadReport {
+        app.types.loaded = Some(Loaded::new(
+            dir.clone(),
+            AssemblySet::from(assembly("Assembly-CSharp", vec![player])),
+            LoadReport {
                 roots: vec![0],
                 ..LoadReport::default()
             },
-        });
+        ));
         app.types.generation += 1;
         let _ = ctx.run(Default::default(), |ctx| app.types_window(ctx));
         assert_eq!(
@@ -873,14 +883,14 @@ mod tests {
                 explicit_offset: None,
             })
             .collect();
-        app.types.loaded = Some(Loaded {
-            dir: PathBuf::new(),
-            set: AssemblySet::from(assembly("Assembly-CSharp", vec![enemy])),
-            report: LoadReport {
+        app.types.loaded = Some(Loaded::new(
+            PathBuf::new(),
+            AssemblySet::from(assembly("Assembly-CSharp", vec![enemy])),
+            LoadReport {
                 roots: vec![0],
                 ..LoadReport::default()
             },
-        });
+        ));
         app.types.selected = Some(TypeId {
             assembly: 0,
             index: 0,
