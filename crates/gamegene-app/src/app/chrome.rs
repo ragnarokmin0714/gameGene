@@ -19,7 +19,7 @@ impl GameGeneApp {
                     if !hotkey.is_no_typing() {
                         // It would fire in the middle of a name or a number. Wait
                         // for another one.
-                        self.status = self.tr().msg.sc_plain_key.into();
+                        self.capture_refused = true;
                         return;
                     }
                     self.keys.set(action, hotkey);
@@ -115,7 +115,11 @@ impl GameGeneApp {
                     ui.label(RichText::new(tr.skip_read_only_hint).weak());
                     ui.separator();
                     ui.strong(tr.sc_title);
-                    ui.label(RichText::new(tr.sc_hint).weak());
+                    if self.capturing.is_some() && self.capture_refused {
+                        ui.colored_label(ui.visuals().error_fg_color, tr.sc_plain_key);
+                    } else {
+                        ui.label(RichText::new(tr.sc_hint).weak());
+                    }
                     ui.add_space(4.0);
                     egui::Grid::new("shortcuts")
                         .num_columns(3)
@@ -147,6 +151,7 @@ impl GameGeneApp {
 
         if let Some(a) = start_capture {
             self.capturing = Some(a);
+            self.capture_refused = false;
         }
         if reset {
             self.keys = KeyBindings::default();
@@ -360,7 +365,7 @@ mod tests {
         for (key, mods) in [(Key::M, none), (Key::M, egui::Modifiers::SHIFT)] {
             press(&mut app, key, mods, false);
             assert!(app.capturing.is_some(), "{key:?} was taken");
-            assert_eq!(app.status, app.tr().msg.sc_plain_key);
+            assert!(app.capture_refused);
         }
         press(&mut app, Key::F8, none, false);
         assert!(app.capturing.is_none());

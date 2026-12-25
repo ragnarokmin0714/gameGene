@@ -17,6 +17,7 @@ pub(super) static EN: Tr = Tr {
     sc_press: "press keys… (Esc cancels)",
     sc_reset: "Reset to defaults",
     sc_hint: "Shortcuts work anywhere in the app.",
+    sc_plain_key: "A shortcut needs Ctrl or Alt, or a function key: other keys are for typing.",
     skip_read_only: "Skip read-only memory (faster)",
     skip_read_only_hint: "A value the game changes is not in there. If a value never turns up, switch this off and do a new first scan.",
 
@@ -322,7 +323,6 @@ pub(super) static EN: Tr = Tr {
         ptr_partial: |n| format!("Pointer paths found before the cancel: {n}"),
         ptr_limit: "There were too many pointers to keep, so some paths may be missing.",
         need_address: "Enter an address in hex, such as 2A6F1C48A50.",
-        sc_plain_key: "A shortcut needs Ctrl or Alt, or a function key: other keys are for typing.",
         ptr_need_address: "Enter the value's current address in hex.",
         ptr_none_left: |before, addr| format!("None of the {before} paths still reaches {addr:#x}"),
         ptr_left: |left, before, addr| format!("{left} of {before} paths still reach {addr:#x}"),

@@ -557,6 +557,8 @@ pub struct GameGeneApp {
     show_settings: bool,
     /// Action whose shortcut is being re-bound (waiting for a key press).
     capturing: Option<Action>,
+    /// The key pressed for it was one that is also typed.
+    capture_refused: bool,
     status: String,
     started: Instant,
 }
@@ -615,6 +617,7 @@ impl GameGeneApp {
             skip_read_only: saved.skip_read_only,
             show_settings: false,
             capturing: None,
+            capture_refused: false,
             status: (saved.lang.strings().msg.ready)(BACKEND_NAME),
             started: Instant::now(),
         }

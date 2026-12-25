@@ -17,6 +17,7 @@ pub(super) static ZH: Tr = Tr {
     sc_press: "請按鍵…(Esc 取消)",
     sc_reset: "恢復預設",
     sc_hint: "快捷鍵在程式任何地方都有效。",
+    sc_plain_key: "快捷鍵要搭配 Ctrl 或 Alt，或使用 F1～F12；其他按鍵打字時會用到。",
     skip_read_only: "略過唯讀記憶體（比較快）",
     skip_read_only_hint: "遊戲會改變的數值不會在那裡。如果某個數值怎麼都掃不到，可以關掉這個，再做一次首次掃描。",
 
@@ -321,7 +322,6 @@ pub(super) static ZH: Tr = Tr {
         ptr_partial: |n| format!("取消前找到 {n} 條指標路徑"),
         ptr_limit: "指標太多，沒有全部記下，可能漏掉一些路徑。",
         need_address: "請輸入十六進位的位址，例如 2A6F1C48A50。",
-        sc_plain_key: "快捷鍵要搭配 Ctrl 或 Alt，或使用 F1～F12；其他按鍵打字時會用到。",
         ptr_need_address: "請輸入這個數值現在的位址（十六進位）。",
         ptr_none_left: |before, addr| format!("{before} 條路徑都到不了 {addr:#x} 了"),
         ptr_left: |left, before, addr| format!("{before} 條路徑中，還有 {left} 條到得了 {addr:#x}"),
