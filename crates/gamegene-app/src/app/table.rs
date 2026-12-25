@@ -164,6 +164,53 @@ impl GameGeneApp {
         }
     }
 
+    /// Whether closing now would lose something from the table.
+    fn unsaved(&self) -> bool {
+        let entries = &self.cheats.table.entries;
+        !entries.is_empty() && kept(entries) != self.cheats.saved
+    }
+
+    /// Ask before the window closes over a table that is in no file.
+    pub(super) fn confirm_close_window(&mut self, ctx: &egui::Context) {
+        let asked = ctx.input(|i| i.viewport().close_requested());
+        if asked && !self.cheats.closing && self.unsaved() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.cheats.confirm_close = true;
+        }
+        if !self.cheats.confirm_close {
+            return;
+        }
+        let tr = self.tr();
+        let mut open = true;
+        let (mut save, mut discard, mut cancel) = (false, false, false);
+        egui::Window::new(tr.close_title)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .open(&mut open)
+            .show(ctx, |ui| {
+                let count = self.cheats.table.entries.len();
+                ui.label(format!("{}{count}", tr.close_confirm));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    save = ui.button(tr.close_save).clicked();
+                    discard = ui.button(tr.close_discard).clicked();
+                    cancel = ui.button(tr.cancel_scan).clicked();
+                });
+            });
+
+        if save {
+            // No file chosen, or not written: the question stays.
+            self.save_table();
+        }
+        if discard || (save && !self.unsaved()) {
+            self.cheats.closing = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if cancel || !open {
+            self.cheats.confirm_close = false;
+        }
+    }
+
     pub(super) fn table_panel(&mut self, ctx: &egui::Context) {
         egui::SidePanel::right("table")
             .resizable(true)
@@ -571,15 +618,22 @@ impl GameGeneApp {
             ))
             .save_file()
         {
-            // Stamp the current app version so the file records who wrote it,
-            // even if this table was loaded from an older build.
-            self.cheats.table.app_version = env!("CARGO_PKG_VERSION").to_owned();
-            let tr = self.tr();
-            self.status = match self.cheats.table.save(&path) {
-                Ok(()) => (tr.msg.saved)(&path.display().to_string()),
-                Err(e) => (tr.msg.save_failed)(&table_reason(tr, &e)),
-            };
+            self.save_table_to(&path);
         }
+    }
+
+    fn save_table_to(&mut self, path: &std::path::Path) {
+        // Stamp the current app version so the file records who wrote it,
+        // even if this table was loaded from an older build.
+        self.cheats.table.app_version = env!("CARGO_PKG_VERSION").to_owned();
+        let tr = self.tr();
+        self.status = match self.cheats.table.save(path) {
+            Ok(()) => {
+                self.cheats.saved = kept(&self.cheats.table.entries);
+                (tr.msg.saved)(&path.display().to_string())
+            }
+            Err(e) => (tr.msg.save_failed)(&table_reason(tr, &e)),
+        };
     }
 
     pub(super) fn load_table(&mut self) {
@@ -618,6 +672,7 @@ impl GameGeneApp {
         for entry in &mut table.entries {
             thawed += usize::from(std::mem::take(&mut entry.frozen));
         }
+        self.cheats.saved = kept(&table.entries);
         self.cheats.table = table;
         self.cheats.editing.clear();
         // Ids start over in each table, so these would point at a new entry.
@@ -628,6 +683,16 @@ impl GameGeneApp {
             self.status += &format!(" — {}{thawed}", self.tr().thawed_on_load);
         }
     }
+}
+
+/// The part of the entries worth asking about before it is lost. Freezing is
+/// not: it is switched on and off while playing, and off again on loading.
+fn kept(entries: &[TableEntry]) -> Vec<TableEntry> {
+    let thawed = |e: &TableEntry| TableEntry {
+        frozen: false,
+        ..e.clone()
+    };
+    entries.iter().map(thawed).collect()
 }
 
 /// The box that sets an entry's value.
@@ -703,6 +768,10 @@ mod tests {
         mem: Arc<MockMemory>,
         /// Every piece of text on screen after the last frame, and where.
         texts: Vec<(String, Rect)>,
+        /// What the last frame asked of the window itself.
+        commands: Vec<egui::ViewportCommand>,
+        /// The close button of the window was pressed.
+        close: bool,
     }
 
     impl Driver {
@@ -719,6 +788,8 @@ mod tests {
                 app,
                 mem,
                 texts: Vec::new(),
+                commands: Vec::new(),
+                close: false,
             };
             d.frame(vec![]);
             d.frame(vec![]);
@@ -736,16 +807,25 @@ mod tests {
                     _ => {}
                 }
             }
-            let input = RawInput {
+            let mut input = RawInput {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 900.0))),
                 events,
                 ..Default::default()
             };
+            if std::mem::take(&mut self.close) {
+                let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+                window.events.push(egui::ViewportEvent::Close);
+            }
             let app = &mut self.app;
             let output = self.ctx.run(input, |ctx| {
                 app.table_panel(ctx);
                 app.confirm_load_window(ctx);
+                app.confirm_close_window(ctx);
             });
+            self.commands = (output.viewport_output)
+                .into_values()
+                .flat_map(|v| v.commands)
+                .collect();
             self.texts.clear();
             for clipped in &output.shapes {
                 texts(&clipped.shape, &mut self.texts);
@@ -914,5 +994,61 @@ mod tests {
             assert_eq!(d.app.cheats.table.entries[0].label == "HP", replaced);
         }
         assert!(!d.app.status.contains(tr.thawed_on_load));
+    }
+
+    /// Loading over a table asks first; closing the window threw it away.
+    #[test]
+    fn closing_asks_before_it_loses_the_table() {
+        use egui::ViewportCommand::{CancelClose, Close};
+        let mut d = Driver::new(vec![]);
+        let tr = d.app.tr();
+        let close = |d: &mut Driver| {
+            d.close = true;
+            d.frame(vec![]);
+            let stays = d.commands.contains(&CancelClose);
+            d.frame(vec![]);
+            assert_eq!(d.texts.iter().any(|(t, _)| t == tr.close_discard), stays);
+            stays
+        };
+        assert!(!close(&mut d), "there is nothing to lose");
+
+        d.app.cheats.table.add(entry(ValueType::I32, None, false));
+        assert!(close(&mut d));
+        d.click(tr.cancel_scan, 0, 0.0);
+        assert!(!d.app.cheats.confirm_close && !d.app.cheats.closing);
+
+        // Saved, there is nothing to ask, whatever is frozen meanwhile.
+        let file = std::env::temp_dir().join(format!("gamegene-close-{}", std::process::id()));
+        d.app.save_table_to(&file);
+        d.app.cheats.table.entries[0].frozen = true;
+        assert!(!close(&mut d), "{}", d.app.status);
+
+        // Changed since, there is.
+        d.app.cheats.table.entries[0].label = "Gold".into();
+        assert!(close(&mut d));
+        let table = CheatTable::load(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        d.app.install_table(table, "file");
+        assert!(!d.app.unsaved());
+
+        d.app.cheats.table.entries[0].notes = "slot 1".into();
+        assert!(close(&mut d));
+        let found = d.texts.iter().find(|(t, _)| t == tr.close_discard);
+        let pos = found.unwrap().1.center();
+        for pressed in [None, Some(true), Some(false)] {
+            d.frame(vec![match pressed {
+                None => Event::PointerMoved(pos),
+                Some(pressed) => Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            }]);
+        }
+        assert!(d.commands.contains(&Close), "{:?}", d.commands);
+        d.close = true;
+        d.frame(vec![]);
+        assert!(!d.commands.contains(&CancelClose), "it was answered");
     }
 }

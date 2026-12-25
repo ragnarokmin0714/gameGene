@@ -407,6 +407,12 @@ struct Cheats {
     /// What is being typed in the set-value boxes, by entry id, until it is
     /// finished and valid. See `table::value_box`.
     editing: HashMap<u64, String>,
+    /// What the file last saved or loaded holds; see [`GameGeneApp::unsaved`].
+    saved: Vec<TableEntry>,
+    /// Whether the window was asked to close with something unsaved in it.
+    confirm_close: bool,
+    /// The user has seen that question and wants the window closed.
+    closing: bool,
     /// A loaded table, and the file it came from, waiting for the user to agree
     /// to losing the one on screen.
     pending_load: Option<(CheatTable, String)>,
@@ -664,6 +670,7 @@ impl eframe::App for GameGeneApp {
         self.confirm_add_window(ctx);
         self.confirm_clear_window(ctx);
         self.confirm_load_window(ctx);
+        self.confirm_close_window(ctx);
         self.pointer_window(ctx);
         self.settings_window(ctx);
 

@@ -106,6 +106,11 @@ pub struct Tr {
     pub clear_all_confirm: &'static str,
     pub load_replace: &'static str,
     pub load_confirm: &'static str,
+    /// Asked when the window is closed with findings that are in no file.
+    pub close_title: &'static str,
+    pub close_confirm: &'static str,
+    pub close_save: &'static str,
+    pub close_discard: &'static str,
     pub thawed_on_load: &'static str,
     pub thawed_on_attach: &'static str,
     /// What was typed is not a value of the entry's type.

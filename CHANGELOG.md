@@ -221,6 +221,9 @@ breaking changes).
   same Toolhelp snapshot entry the module list already read, so no new call.
 
 ### Fixed
+- **Closing the window asks before it loses the cheat table.** Loading another
+  table always did; the close button threw away whatever was not saved. Now it
+  offers to save first, and stays quiet when there is nothing new to save.
 - **Changing the type in the middle of a scan no longer loses the candidates.**
   After an *Unknown initial value* scan as Int32, picking Float and scanning for a
   value broke the scan down, and everything found so far was gone. The type is now
