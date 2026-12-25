@@ -295,7 +295,7 @@ impl GameGeneApp {
                                         .on_hover_text(tr.entry_goto_hint)
                                         .clicked()
                                     {
-                                        goto_addr = Some(a);
+                                        goto_addr = Some((a, entry.value_type));
                                     }
                                     // Find what writes this address: the fast
                                     // path from a wandering heap value to the
@@ -366,11 +366,8 @@ impl GameGeneApp {
                     }
                 });
 
-                if let Some(a) = goto_addr {
-                    self.hex.show = true;
-                    self.hex.addr = a & !0xF;
-                    self.hex.sel = Some(a);
-                    self.hex.addr_input = format!("{a:X}");
+                if let Some((a, ty)) = goto_addr {
+                    self.open_hex_as(a, ty);
                 }
                 if let Some(a) = watch_addr {
                     self.open_watch_at(a);

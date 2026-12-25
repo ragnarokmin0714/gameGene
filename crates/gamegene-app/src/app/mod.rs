@@ -1226,6 +1226,42 @@ mod tests {
         assert_eq!(byte_at(&mem, BASE + 1), 0);
     }
 
+    /// The type box sits beside *+ Table*, which took the scan's type instead.
+    #[test]
+    fn the_viewer_adds_the_type_shown_beside_the_button() {
+        let ctx = egui::Context::default();
+        let (mut app, mem) = app_with_viewer(&ctx);
+        mem.poke(BASE + 8, &30.5f32.to_le_bytes());
+        app.open_hex_as(BASE + 8, ValueType::F32);
+        app.scan.value_type = ValueType::I32;
+        let label = app.tr().add_table;
+        let mut frame = |events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let shapes = ctx.run(input, |ctx| app.hex_window(ctx)).shapes;
+            shapes.into_iter().find_map(|s| match s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.visual_bounding_rect()),
+                _ => None,
+            })
+        };
+        frame(vec![]);
+        let pos = frame(vec![]).unwrap().center();
+        frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            }]);
+        }
+        let added = &app.cheats.table.entries[0];
+        assert_eq!(added.value_type, ValueType::F32);
+        assert_eq!(added.desired, Some(ScanValue::F32(30.5)));
+    }
+
     /// Undo puts back exactly what was overwritten — the reason it exists is
     /// that a mistyped byte in a live game is otherwise unrecoverable.
     #[test]

@@ -20,6 +20,13 @@ impl GameGeneApp {
         self.hex.addr_input = format!("{a:X}");
     }
 
+    /// [`open_hex_at`](Self::open_hex_at) a value of a known type, which is then
+    /// the one to write or add.
+    pub(super) fn open_hex_as(&mut self, a: u64, ty: ValueType) {
+        self.open_hex_at(a);
+        self.hex.write_type = ty;
+    }
+
     /// Move the selected byte with the arrow keys, scrolling the window when the
     /// selection would leave it.
     ///
@@ -456,7 +463,7 @@ impl GameGeneApp {
             self.hex.sel = Some(a);
         }
         if let Some(addr) = add_addr {
-            self.add_to_table(addr, self.scan.value_type);
+            self.add_to_table(addr, self.hex.write_type);
         }
         if let Some(addr) = dissect_from {
             self.dissect.show = true;

@@ -788,7 +788,7 @@ impl GameGeneApp {
                 self.add_to_table(addr, self.display_type());
             }
             if let Some(a) = goto_addr {
-                self.open_hex_at(a);
+                self.open_hex_as(a, self.display_type());
             }
         });
     }
@@ -1119,7 +1119,7 @@ impl GameGeneApp {
             self.add_to_table(addr, self.group.value_type);
         }
         if let Some(a) = goto_addr {
-            self.open_hex_at(a);
+            self.open_hex_as(a, self.group.value_type);
         }
     }
 
