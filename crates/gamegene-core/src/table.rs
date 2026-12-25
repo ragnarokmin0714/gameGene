@@ -17,6 +17,7 @@ use crate::scan::ScanControl;
 use crate::signature::{find_static, make_signatures, CodeSignature, SignatureError};
 use crate::value::{ScanValue, ValueType};
 use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::Path;
 
 /// A filesystem-safe file stem from a detected process/game name, for
@@ -273,6 +274,24 @@ mod number_or_none {
     }
 }
 
+/// Write `bytes` beside `path`, then put that in its place: writing over the old
+/// file directly loses it when the disk is full or the program dies half way.
+fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut name = path.file_name().unwrap_or_default().to_owned();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let part = path.with_file_name(name);
+    let write = || {
+        let mut file = std::fs::File::create(&part)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&part, path)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })
+}
+
 /// A named collection of [`TableEntry`] values, saveable to disk.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheatTable {
@@ -386,9 +405,10 @@ impl CheatTable {
         Ok(table)
     }
 
-    /// Save to a file path.
+    /// Save to a file path. The file already there stays as it was unless the
+    /// new one was written to the end.
     pub fn save(&self, path: impl AsRef<Path>) -> Result<(), TableError> {
-        std::fs::write(path, self.to_json()?)?;
+        replace_file(path.as_ref(), self.to_json()?.as_bytes())?;
         Ok(())
     }
 

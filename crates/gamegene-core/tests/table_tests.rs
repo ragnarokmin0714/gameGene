@@ -296,3 +296,44 @@ fn every_kind_of_value_survives_a_round_trip() {
     let desired: Vec<_> = loaded.entries.iter().filter_map(|e| e.desired).collect();
     assert_eq!(desired, values);
 }
+
+/// Saving wrote over the file directly, so a save cut short by a full disk left
+/// neither table. The old one must stay whole until the new one is complete.
+#[test]
+fn saving_never_touches_the_old_file_before_the_new_one_is_done() {
+    let dir = std::env::temp_dir().join(format!("gamegene-save-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("game.ggtable");
+    let table = |n: u64| {
+        let mut table = CheatTable::new();
+        for i in 0..n {
+            table.add(entry("v", Locator::Absolute(i), None));
+        }
+        table
+    };
+
+    table(3).save(&path).unwrap();
+    // What this reads is the old file itself, whatever has its name now.
+    #[cfg(unix)]
+    let mut old = std::fs::File::open(&path).unwrap();
+    table(1).save(&path).unwrap();
+    assert_eq!(CheatTable::load(&path).unwrap().entries.len(), 1);
+    #[cfg(unix)]
+    {
+        let mut json = String::new();
+        std::io::Read::read_to_string(&mut old, &mut json).unwrap();
+        assert_eq!(CheatTable::from_json(&json).unwrap().entries.len(), 3);
+    }
+
+    // A save that fails says so, and leaves nothing behind.
+    let taken = dir.join("a-folder");
+    std::fs::create_dir(&taken).unwrap();
+    assert!(table(1).save(&taken).is_err());
+    let mut left: Vec<_> = (std::fs::read_dir(&dir).unwrap())
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["a-folder", "game.ggtable"]);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
